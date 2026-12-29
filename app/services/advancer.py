@@ -7,7 +7,7 @@ the version check discards work if the run was cancelled or changed underneath i
 import os
 import socket
 import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import structlog
 from kenya_case_research.logs import get_logger
@@ -18,17 +18,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.runs import StaleRunState, SystemRunStore
 from app.services.audit import AuditWriter, BufferedAuditSink
+from app.services.notes import build_note
+from app.services.runstate import expires_at_for
 from app.services.views import SourceFactory
 
 log = get_logger(__name__)
 LEASE = timedelta(minutes=10)
-
-
-def _expires_at(state: RunState) -> datetime | None:
-    if state.status is not RunStatus.AWAITING_AUTHORITY_APPROVAL:
-        return None
-    open_ = [p.expires_at for p in state.pending if p.id not in state.decisions]
-    return min(open_) if open_ else None
 
 
 class RunAdvancer:
@@ -117,10 +112,16 @@ class RunAdvancer:
                 expected_version,
                 state=state.to_json(),
                 status=state.status.value,
-                expires_at=_expires_at(state),
+                expires_at=expires_at_for(state),
                 failure_reason=state.failure_reason,
-                lease_until=now + LEASE,
+                # Hold the lease only while running; release it when waiting on a human or done.
+                lease_until=now + LEASE if state.status is RunStatus.RUNNING else None,
                 now=now,
+                note=(
+                    build_note(state).model_dump(mode="json")
+                    if state.status is RunStatus.COMPLETED
+                    else None
+                ),
             )
             sink.flush(AuditWriter(s, self._clock, firm_id), run_id)
             s.commit()

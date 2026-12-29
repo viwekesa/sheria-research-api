@@ -2,7 +2,7 @@
 
 FastAPI backend for a Kenyan case-law research assistant used by advocates at law firms. It wraps a research engine as a resumable, multi-tenant HTTP service, so an AI agent can search a firm's corpus of judgments and draft a research note while the **advocate stays in control through three human checkpoints**.
 
-> **Status:** proof of concept, in development. **Built so far:** the research engine in `engine/` as a resumable state machine (slice 1), the FastAPI skeleton (slice 2), and **Checkpoint 1** (slice 3): Postgres schema and migrations, an append-only audit trail, and `POST /runs`, `POST /runs/{id}/outbound`, `GET /runs/{id}`, `GET /runs`, `POST /runs/{id}/cancel` with idempotency keys, expiry, and in-process advancing of runs. **Not built yet:** authority approvals and the final note (checkpoints 2 and 3 over HTTP), SSE events, the case and admin and audit endpoints, and a per-firm corpus (until then every firm's corpus is empty, so the model finds no judgments). Sections below marked *(target)* describe the intended setup. See `docs/API_CONTRACT.md` for the current draft of the API.
+> **Status:** proof of concept, in development. **Built so far:** the research engine in `engine/` as a resumable state machine (slice 1), the FastAPI skeleton (slice 2), **Checkpoints 1, 2 and 3 over HTTP** (slices 3 and 4): Postgres schema and migrations, an append-only audit trail, run creation with redaction and the outbound check, authority sign-off (single and batch) with expiry to deny, the final note with its citation audit, idempotency keys, and in-process advancing of runs with a background sweeper. **Not built yet:** SSE events, the case, admin and audit endpoints, `.docx` export, and a per-firm corpus (until then every firm's corpus is empty, so the model finds no judgments to cite). Sections below marked *(target)* describe the intended setup. See `docs/API_CONTRACT.md` for the current draft of the API.
 >
 > **Research aid, not legal advice.** Every authority must be verified against the official report, and subsequent history (appeals, overruling, statutory amendment) must be checked by the advocate.
 
@@ -123,7 +123,7 @@ scripts/test.sh                              # whole suite against that database
 
 `scripts/test.sh` runs the tests in a container that shares the database container's network, so **no database port is published**. This matters on Colima, which only tunnels `0.0.0.0` mappings to the host (the compose file maps to `127.0.0.1`, which works on Docker Desktop but is not reachable from the host under Colima). On Docker Desktop you can also run `uv run pytest` directly. If Postgres is unreachable the suite fails loudly instead of skipping, so the tenancy and audit tests cannot be silently skipped.
 
-Run state lives in Postgres, so a restart loses nothing. Runs a crashed process left in `running` are re-advanced on startup. The application's database role should be granted only `INSERT` and `SELECT` on `audit_events` (a trigger also rejects `UPDATE`, `DELETE` and `TRUNCATE` for everyone, the owner included).
+Run state lives in Postgres, so a restart loses nothing. A background sweeper (every `SWEEP_INTERVAL_SECONDS`, default 30, started with the app) expires overdue questions and approvals to deny and re-advances runs a crashed process left in `running`. The application's database role should be granted only `INSERT` and `SELECT` on `audit_events` (a trigger also rejects `UPDATE`, `DELETE` and `TRUNCATE` for everyone, the owner included).
 
 ### Still to come *(target)*
 
@@ -159,6 +159,7 @@ All configuration is through environment variables. No secrets are committed.
 | `CORPUS_STORAGE` | *(target)* Where judgment text is stored (local path or S3-compatible bucket) |
 | `OIDC_ISSUER`, `OIDC_AUDIENCE` | Token validation |
 | `OUTBOUND_TTL_MINUTES` | How long an unconfirmed question waits before the run expires (default 1440) |
+| `SWEEP_INTERVAL_SECONDS` | How often the expiry/recovery sweeper runs (default 30; 0 turns it off) |
 | `APPROVAL_TTL_MINUTES` | How long a pending authority approval waits before it expires to deny (default 1440) |
 | `OIDC_JWKS_URL` | Optional; defaults to `{OIDC_ISSUER}/.well-known/jwks.json` |
 | `CORS_ORIGINS` | Allowed web origins, comma-separated |
@@ -174,7 +175,7 @@ uv run python -m app.export_openapi > openapi.json # contract for the web repo (
 
 ## API overview
 
-**Built:** `GET /health`, `GET /me`, `POST /runs`, `POST /runs/{id}/outbound`, `GET /runs/{id}`, `GET /runs`, `POST /runs/{id}/cancel`. **Target:** everything else in the table. Runs are private to the advocate who created them (another user in the same firm gets 404).
+**Built:** `GET /health`, `GET /me`, `POST /runs`, `POST /runs/{id}/outbound`, `GET /runs/{id}`, `GET /runs`, `POST /runs/{id}/cancel`, `POST /runs/{id}/authorities/{approval_id}`, `POST /runs/{id}/authorities/batch`, `GET /runs/{id}/note` (JSON). **Target:** everything else in the table. Runs are private to the advocate who created them (another user in the same firm gets 404).
 
 Base path `/api/v1`. Bearer JWT. Roles: `advocate`, `admin`, `compliance`. The firm is taken from the token, never from the request body.
 
@@ -185,7 +186,7 @@ Base path `/api/v1`. Bearer JWT. Roles: `advocate`, `admin`, `compliance`. The f
 | Admin and compliance | `POST /admin/corpus`, `GET /admin/corpus/stats`, `GET /audit` |
 | Meta | `GET /health`, `GET /me` |
 
-Errors use `application/problem+json`. Lists use cursor pagination. Outbound and cancel (and, later, approval) endpoints accept an `Idempotency-Key`; a repeat returns the original response with an `Idempotent-Replay: true` header. Full shapes are in [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md).
+Errors use `application/problem+json`. Lists use cursor pagination. Outbound, cancel and authority-decision endpoints accept an `Idempotency-Key`; a repeat returns the original response with an `Idempotent-Replay: true` header. Full shapes are in [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md).
 
 ## Corpus and data sourcing
 

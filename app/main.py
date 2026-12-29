@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 from typing import Any
 from uuid import UUID
@@ -29,6 +29,7 @@ from app.services.advancer import RunAdvancer
 from app.services.container import Services
 from app.services.corpus import EmptyCorpus
 from app.services.runs import ServiceConfig
+from app.services.sweeper import Sweeper
 from app.services.views import SourceFactory
 
 log = get_logger(__name__)
@@ -53,6 +54,16 @@ def _problem_openapi(app: FastAPI) -> dict[str, Any]:
         schemas.pop(name, None)
     app.openapi_schema = schema
     return schema
+
+
+async def _sweep_forever(sweeper: Sweeper, interval: int) -> None:
+    """Expire overdue approvals (to deny) and resume stranded runs, starting at boot."""
+    while True:
+        try:
+            await run_in_threadpool(sweeper.run_once)
+        except Exception:
+            log.error("sweep_failed", exc_info=True)
+        await asyncio.sleep(interval)
 
 
 def _default_source(_firm_id: UUID) -> EmptyCorpus:
@@ -84,15 +95,19 @@ def build_services(
         session_factory = make_session_factory(engine)
     model = model_client or _build_model(settings)
     advancer = None
+    sweeper = None
     if session_factory is not None and model is not None:
         cfg = RunConfig(approval_ttl=timedelta(minutes=settings.approval_ttl_minutes))
         advancer = RunAdvancer(session_factory, model, source_for, clock, cfg)
+    if session_factory is not None:
+        sweeper = Sweeper(session_factory, clock, advancer)
     return Services(
         sessions=session_factory,
         clock=clock,
         source_for=source_for,
         model=model,
         advancer=advancer,
+        sweeper=sweeper,
         service_cfg=ServiceConfig(
             outbound_ttl=timedelta(minutes=settings.outbound_ttl_minutes),
             model_available=advancer is not None,
@@ -133,12 +148,16 @@ def create_app(
             database=services.sessions is not None,
             model=services.model is not None,
         )
-        recovery = None
-        if settings.recover_on_startup and services.advancer is not None:
-            recovery = asyncio.create_task(run_in_threadpool(services.advancer.recover))
+        sweeping = None
+        if services.sweeper is not None and settings.sweep_interval_seconds > 0:
+            sweeping = asyncio.create_task(
+                _sweep_forever(services.sweeper, settings.sweep_interval_seconds)
+            )
         yield
-        if recovery is not None:
-            await recovery
+        if sweeping is not None:
+            sweeping.cancel()
+            with suppress(asyncio.CancelledError):
+                await sweeping
         if services.engine is not None:
             services.engine.dispose()
         log.info("app_stopped")

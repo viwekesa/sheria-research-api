@@ -1,15 +1,22 @@
 """Run endpoints (Checkpoint 1). Routers validate and delegate; no business logic here."""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Query, Response
 from kenya_case_research.state import RunStatus
 
-from app.api.deps import IdempotencyKeyHeader, RunServiceDep, ServicesDep
+from app.api.deps import (
+    ApprovalServiceDep,
+    IdempotencyKeyHeader,
+    RunServiceDep,
+    ServicesDep,
+)
+from app.schemas.approvals import BatchDecisionIn, BatchItemIn, DecisionIn
 from app.schemas.common import ProblemDetails
-from app.schemas.runs import CreateRunIn, OutboundIn, RunOut, RunPage
+from app.schemas.runs import CreateRunIn, OutboundIn, ResearchNote, RunOut, RunPage
+from app.services.approvals import DecisionResult
 
 router = APIRouter(
     prefix="/runs",
@@ -84,3 +91,79 @@ def cancel_run(
     if replayed:
         response.headers["Idempotent-Replay"] = "true"
     return run
+
+
+def _decided(
+    result: DecisionResult,
+    services: ServicesDep,
+    background: BackgroundTasks,
+    response: Response,
+    run_id: UUID,
+) -> RunOut:
+    if result.replayed:
+        response.headers["Idempotent-Replay"] = "true"
+    if result.advance and services.advancer is not None:
+        background.add_task(services.advancer.advance_run, run_id)
+    return result.run
+
+
+# `/batch` is declared before `/{approval_id}` so the literal path is matched first.
+@router.post(
+    "/{run_id}/authorities/batch",
+    response_model=RunOut,
+    summary="Decide several authorities at once (Checkpoint 2)",
+)
+def decide_authorities_batch(
+    run_id: UUID,
+    body: BatchDecisionIn,
+    service: ApprovalServiceDep,
+    services: ServicesDep,
+    background: BackgroundTasks,
+    response: Response,
+    idempotency_key: IdempotencyKeyHeader = None,
+) -> RunOut:
+    result = service.decide(
+        run_id,
+        body.decisions,
+        route=f"POST /runs/{run_id}/authorities/batch",
+        idempotency_key=idempotency_key,
+    )
+    return _decided(result, services, background, response, run_id)
+
+
+@router.post(
+    "/{run_id}/authorities/{approval_id}",
+    response_model=RunOut,
+    summary="Approve or deny one authority (Checkpoint 2)",
+)
+def decide_authority(
+    run_id: UUID,
+    approval_id: UUID,
+    body: DecisionIn,
+    service: ApprovalServiceDep,
+    services: ServicesDep,
+    background: BackgroundTasks,
+    response: Response,
+    idempotency_key: IdempotencyKeyHeader = None,
+) -> RunOut:
+    """The quote was already verified verbatim against the judgment. The run resumes once every
+    approval of the turn is decided; undecided approvals expire to deny."""
+    item = BatchItemIn(approval_id=approval_id, decision=body.decision, note=body.note)
+    result = service.decide(
+        run_id,
+        [item],
+        route=f"POST /runs/{run_id}/authorities/{approval_id}",
+        idempotency_key=idempotency_key,
+    )
+    return _decided(result, services, background, response, run_id)
+
+
+@router.get("/{run_id}/note", response_model=ResearchNote, summary="Final note (Checkpoint 3)")
+def get_note(
+    run_id: UUID,
+    service: RunServiceDep,
+    format: Literal["json"] = "json",  # noqa: A002  (docx export is not built yet)
+) -> ResearchNote:
+    """The note with its citation audit: every neutral citation in the answer is VERIFIED
+    (opened and approved), PARTIAL (opened, not approved) or UNVERIFIED (never opened)."""
+    return service.note(run_id)

@@ -8,7 +8,7 @@ from kenya_case_research.sources import CaseSource
 from kenya_case_research.state import RunState, RunStatus
 
 from app.db.models import RunRecord
-from app.schemas.runs import ApprovalOut, CaseRef, RedactionOut, RunOut
+from app.schemas.runs import ApprovalOut, CaseRef, RedactionOut, ResearchNote, RunOut
 
 SourceFactory = Callable[[UUID], CaseSource]
 
@@ -21,7 +21,7 @@ def run_view(run: RunRecord, source_for: SourceFactory) -> RunOut:
         redacted_question=run.redacted_question,
         redactions=[RedactionOut(**r) for r in run.redactions],
         pending_approvals=_pending(run, source_for),
-        note=None,  # assembled with the final note in the approvals slice
+        note=ResearchNote.model_validate(run.note) if run.note else None,
         failure_reason=run.failure_reason,
         created_at=run.created_at,
         updated_at=run.updated_at,

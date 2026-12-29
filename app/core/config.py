@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     outbound_ttl_minutes: int = 1440  # an unconfirmed question expires (to deny) after this
     approval_ttl_minutes: int = 1440  # an undecided authority approval expires to deny
-    recover_on_startup: bool = True  # re-advance runs a crashed process left in `running`
+    sweep_interval_seconds: int = 30  # expire overdue approvals, resume stranded runs (0 = off)
 
     log_level: str = "INFO"
     json_logs: bool | None = None  # default: JSON everywhere except dev

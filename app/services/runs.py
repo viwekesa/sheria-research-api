@@ -21,9 +21,10 @@ from app.core.auth import Principal
 from app.core.errors import ProblemError
 from app.db.models import RunRecord
 from app.db.runs import RunRepo
-from app.schemas.runs import CreateRunIn, OutboundIn, RunOut, RunPage
+from app.schemas.runs import CreateRunIn, OutboundIn, ResearchNote, RunOut, RunPage
 from app.services import idempotency
 from app.services.audit import AuditWriter, BufferedAuditSink
+from app.services.runstate import expire_overdue_approvals
 from app.services.views import SourceFactory, run_view
 
 log = get_logger(__name__)
@@ -193,13 +194,28 @@ class RunService:
         run = self._repo.get(run_id)
         if run is None:
             raise _not_found()
-        if self._overdue(run):  # lazy expiry; a sweeper handles runs nobody reads
+        # Lazy expiry so a reader never sees a stale pending step; the sweeper covers the rest.
+        if self._overdue(run) or self._approvals_overdue(run):
             locked = self._repo.get(run_id, lock=True)
-            if locked is not None and self._overdue(locked):
-                self._expire(locked)
+            if locked is not None:
+                if self._overdue(locked):
+                    self._expire(locked)
+                else:
+                    expire_overdue_approvals(locked, self._audit, self._clock)
                 self._s.commit()
                 run = locked
         return run_view(run, self._source_for)
+
+    def note(self, run_id: uuid.UUID) -> ResearchNote:
+        """The final note with its citation audit (Checkpoint 3 data)."""
+        run = self._repo.get(run_id)
+        if run is None:
+            raise _not_found()
+        if run.status != RunStatus.COMPLETED.value or not run.note:
+            raise ProblemError(
+                "run.not_completed", "The run has no note yet", 409, f"The run is {run.status}."
+            )
+        return ResearchNote.model_validate(run.note)
 
     def list(
         self,
@@ -267,6 +283,13 @@ class RunService:
         return out, False
 
     # --- helpers -------------------------------------------------------------------------
+
+    def _approvals_overdue(self, run: RunRecord) -> bool:
+        return (
+            run.status == RunStatus.AWAITING_AUTHORITY_APPROVAL.value
+            and run.expires_at is not None
+            and run.expires_at <= self._clock.now()
+        )
 
     def _overdue(self, run: RunRecord) -> bool:
         return (

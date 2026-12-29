@@ -120,9 +120,12 @@ class SystemRunStore:
         status: str,
         expires_at: datetime | None,
         failure_reason: str | None,
-        lease_until: datetime,
+        lease_until: datetime | None,
         now: datetime,
+        note: dict[str, Any] | None = None,
     ) -> int:
+        """`lease_until=None` releases the lease: the run is waiting on a human or finished,
+        so whoever resumes it must be able to claim it straight away."""
         q = (
             update(RunRecord)
             .where(
@@ -138,6 +141,8 @@ class SystemRunStore:
                 lease_until=lease_until,
                 version=expected_version + 1,
                 updated_at=now,
+                **({"locked_by": None} if lease_until is None else {}),
+                **({"note": note} if note is not None else {}),
             )
         )
         result: CursorResult[Any] = self._s.execute(q)  # type: ignore[assignment]
@@ -159,3 +164,15 @@ class SystemRunStore:
             (RunRecord.lease_until.is_(None)) | (RunRecord.lease_until < now),
         )
         return list(self._s.execute(q).scalars())
+
+    def overdue_ids(self, status: str, now: datetime) -> list[uuid.UUID]:
+        q = select(RunRecord.id).where(
+            RunRecord.status == status,
+            RunRecord.expires_at.is_not(None),
+            RunRecord.expires_at <= now,
+        )
+        return list(self._s.execute(q).scalars())
+
+    def lock(self, run_id: uuid.UUID) -> RunRecord | None:
+        q = select(RunRecord).where(RunRecord.id == run_id).with_for_update()
+        return self._s.execute(q).scalar_one_or_none()

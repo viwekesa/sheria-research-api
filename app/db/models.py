@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -55,6 +56,13 @@ class RunRecord(Base):
             "status IN (" + ", ".join(f"'{s}'" for s in RUN_STATUSES) + ")", name="ck_runs_status"
         ),
         Index("ix_runs_owner_created", "firm_id", "created_by", "created_at", "id"),
+        Index(
+            "ix_runs_pending_expiry",
+            "expires_at",
+            postgresql_where=text(
+                "status IN ('awaiting_outbound_approval', 'awaiting_authority_approval')"
+            ),
+        ),
     )
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     firm_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("firms.id"))

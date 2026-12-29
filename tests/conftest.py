@@ -217,7 +217,7 @@ def make_env(db: Engine) -> Iterator[Callable[..., RunEnv]]:
         fake = model or FakeClient(turns or [])
         clock, source = FakeClock(), RecordingSource()
         sessions = make_session_factory(db)
-        settings = Settings(app_env=AppEnv.DEV, log_level="DEBUG", recover_on_startup=False)
+        settings = Settings(app_env=AppEnv.DEV, log_level="DEBUG", sweep_interval_seconds=0)
         app = create_app(
             settings,
             session_factory=sessions,

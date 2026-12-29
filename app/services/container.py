@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.services.advancer import RunAdvancer
 from app.services.runs import ServiceConfig
+from app.services.sweeper import Sweeper
 from app.services.views import SourceFactory
 
 
@@ -18,5 +19,6 @@ class Services:
     source_for: SourceFactory
     model: ModelClient | None
     advancer: RunAdvancer | None
+    sweeper: Sweeper | None
     service_cfg: ServiceConfig
     engine: Engine | None = None  # set when this process created the engine (disposed on exit)

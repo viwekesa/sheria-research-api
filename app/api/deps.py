@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import Authenticator, InvalidToken, Principal, Role
 from app.core.errors import ProblemError
 from app.db.runs import ensure_principal
+from app.services.approvals import ApprovalService
 from app.services.container import Services
 from app.services.runs import RunService
 
@@ -90,9 +91,8 @@ def get_session(services: ServicesDep) -> Iterator[Session]:
 SessionDep = Annotated[Session, Depends(get_session)]
 
 
-def get_run_service(
-    principal: AdvocatePrincipal, session: SessionDep, services: ServicesDep
-) -> RunService:
+def get_provisioned_principal(principal: AdvocatePrincipal, session: SessionDep) -> Principal:
+    """Provision the firm and user on first sight; refuse a user id bound to another firm."""
     ok = ensure_principal(
         session,
         firm_id=principal.firm_id,
@@ -105,6 +105,15 @@ def get_run_service(
     if not ok:  # the user id is already bound to another firm: fail closed
         log.warning("principal_firm_mismatch")
         raise ProblemError("auth.forbidden", "Forbidden", 403)
+    return principal
+
+
+ProvisionedPrincipal = Annotated[Principal, Depends(get_provisioned_principal)]
+
+
+def get_run_service(
+    principal: ProvisionedPrincipal, session: SessionDep, services: ServicesDep
+) -> RunService:
     return RunService(
         session,
         principal,
@@ -114,7 +123,14 @@ def get_run_service(
     )
 
 
+def get_approval_service(
+    principal: ProvisionedPrincipal, session: SessionDep, services: ServicesDep
+) -> ApprovalService:
+    return ApprovalService(session, principal, clock=services.clock, source_for=services.source_for)
+
+
 RunServiceDep = Annotated[RunService, Depends(get_run_service)]
+ApprovalServiceDep = Annotated[ApprovalService, Depends(get_approval_service)]
 IdempotencyKeyHeader = Annotated[
     str | None, Header(alias="Idempotency-Key", min_length=1, max_length=200, pattern=r"^[\w.:-]+$")
 ]
