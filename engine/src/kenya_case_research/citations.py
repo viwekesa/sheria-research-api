@@ -14,8 +14,12 @@ def cite_key(text: str) -> str | None:
 def norm_text(s: str) -> str:
     """Normalise quotes, dashes, whitespace and case for verbatim comparison."""
     for a, b in {
-        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
-        "\u2013": "-", "\u2014": "-",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2013": "-",
+        "\u2014": "-",
     }.items():
         s = s.replace(a, b)
     return re.sub(r"\s+", " ", s).strip().lower()

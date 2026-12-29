@@ -21,10 +21,13 @@ pythonpath = ["engine/tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = [".idea"]
+extend-exclude = [".idea", "*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"engine/src/kenya_case_research/prompts.py" = ["E501"]  # prompt text is not wrapped
 
 [tool.mypy]
 strict = true

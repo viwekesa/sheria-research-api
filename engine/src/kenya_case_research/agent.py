@@ -1,51 +1,55 @@
-"""Agent loop: continue on tool_use, stop on end_turn."""
+"""Console driver: runs the state machine and asks the advocate via `input_fn`."""
 
-from typing import Any, Callable
+from collections.abc import Callable
 
 from . import config
+from .anthropic_client import AnthropicModelClient
+from .audit import JsonlAuditSink
+from .audit_report import citation_audit, render_text
+from .authority_prompt import console_decisions
 from .checkpoints import sanitize_query
-from .prompts import SYSTEM_PROMPT, TOOLS
-from .session import ResearchSession
+from .machine import RunConfig, advance, resolve_approvals, start
+from .ports import AuditSink, Clock, ModelClient, SystemClock
 from .sources import CaseSource
+from .state import RunStatus
+
+_FAILURES = {"max_turns_reached": "Stopped: max turns reached."}
 
 
 def run(
     question: str,
     source: CaseSource,
     *,
-    client: Any = None,
+    client: ModelClient | None = None,
     input_fn: Callable[[str], str] = input,
     model: str | None = None,
     max_turns: int | None = None,
+    audit: AuditSink | None = None,
+    clock: Clock | None = None,
 ) -> str:
     """Run one research task. `client` and `input_fn` are injectable for testing."""
-    safe_question = sanitize_query(question, input_fn)  # Checkpoint 1
+    sink = audit or JsonlAuditSink()
+    clock = clock or SystemClock()
+    safe_question = sanitize_query(question, input_fn, sink)  # Checkpoint 1
     if safe_question is None:
         return "Cancelled before anything was sent."
 
-    if client is None:
-        import anthropic  # lazy: helpers can be used and tested without it
+    model_client = client or AnthropicModelClient(model or config.model())
+    cfg = RunConfig(max_turns=max_turns or config.MAX_TURNS)
+    state = start(safe_question)
 
-        client = anthropic.Anthropic()
+    def step() -> None:
+        advance(state, client=model_client, source=source, audit=sink, clock=clock, cfg=cfg)
 
-    session = ResearchSession(source, input_fn)
-    messages: list[dict[str, Any]] = [{"role": "user", "content": safe_question}]
+    step()
+    while state.status is RunStatus.AWAITING_AUTHORITY_APPROVAL:  # Checkpoint 2
+        resolve_approvals(state, console_decisions(state, input_fn), audit=sink, clock=clock)
+        step()
 
-    for _ in range(max_turns or config.MAX_TURNS):
-        response = client.messages.create(
-            model=model or config.model(), max_tokens=2048, system=SYSTEM_PROMPT,
-            tools=TOOLS, messages=messages,
-        )
-        messages.append({"role": "assistant", "content": response.content})
-
-        if response.stop_reason == "end_turn":
-            final = "".join(b.text for b in response.content if b.type == "text")
-            return final + "\n" + session.citation_audit(final)  # Checkpoint 3
-
-        if response.stop_reason != "tool_use":
-            return f"Stopped early: {response.stop_reason}"
-
-        results = [session.handle(b) for b in response.content if b.type == "tool_use"]
-        messages.append({"role": "user", "content": results})
-
-    return "Stopped: max turns reached."
+    if state.status is RunStatus.COMPLETED:
+        final = state.final_text or ""
+        return final + "\n" + render_text(citation_audit(state, final))  # Checkpoint 3
+    reason = state.failure_reason or state.status.value
+    if reason.startswith("unexpected_stop_reason:"):
+        return f"Stopped early: {reason.split(':', 1)[1]}"
+    return _FAILURES.get(reason, f"Stopped: {reason}")

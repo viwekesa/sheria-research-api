@@ -12,8 +12,10 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
-                "court": {"type": "string",
-                          "description": "Optional court code: KESC, KECA, KEHC, KEELC, KEELRC"},
+                "court": {
+                    "type": "string",
+                    "description": "Optional court code: KESC, KECA, KEHC, KEELC, KEELRC",
+                },
                 "year_from": {"type": "integer"},
                 "year_to": {"type": "integer"},
             },
@@ -43,12 +45,18 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "citation": {"type": "string"},
-                "proposition": {"type": "string",
-                                "description": "The legal proposition this case supports"},
-                "quoted_passage": {"type": "string",
-                                   "description": "Exact words from the judgment (min 20 chars)"},
-                "relevance": {"type": "string",
-                              "description": "How it bears on the advocate's question; note ratio vs obiter if clear"},
+                "proposition": {
+                    "type": "string",
+                    "description": "The legal proposition this case supports",
+                },
+                "quoted_passage": {
+                    "type": "string",
+                    "description": "Exact words from the judgment (min 20 chars)",
+                },
+                "relevance": {
+                    "type": "string",
+                    "description": "How it bears on the advocate's question; note ratio vs obiter if clear",
+                },
             },
             "required": ["citation", "proposition", "quoted_passage", "relevance"],
         },

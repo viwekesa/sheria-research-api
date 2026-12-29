@@ -21,14 +21,33 @@ class Case:
 
 
 class CaseSource(Protocol):
-    def search(self, query: str, court: str | None, year_from: int | None,
-               year_to: int | None, limit: int) -> list[dict[str, Any]]: ...
+    def search(
+        self, query: str, court: str | None, year_from: int | None, year_to: int | None, limit: int
+    ) -> list[dict[str, Any]]: ...
 
     def get(self, citation: str) -> Case | None: ...
 
 
-STOP = {"the", "and", "for", "that", "with", "from", "this", "are", "was", "not",
-        "who", "can", "does", "under", "whether", "which", "have", "has"}
+STOP = {
+    "the",
+    "and",
+    "for",
+    "that",
+    "with",
+    "from",
+    "this",
+    "are",
+    "was",
+    "not",
+    "who",
+    "can",
+    "does",
+    "under",
+    "whether",
+    "which",
+    "have",
+    "has",
+}
 
 
 class LocalCorpus:
@@ -45,22 +64,35 @@ class LocalCorpus:
             m = CITATION_RE.search(text[:3000]) or CITATION_RE.search(text)
             if not m:
                 if verbose:
-                    print(f"[corpus] skipped (no neutral citation found): {path.name}",
-                          file=sys.stderr)
+                    print(
+                        f"[corpus] skipped (no neutral citation found): {path.name}",
+                        file=sys.stderr,
+                    )
                 continue
             key = f"[{m.group(1)}] {m.group(2)} {m.group(3)}"
             title = next((ln.strip() for ln in text.splitlines() if ln.strip()), path.stem)
             self.by_key[key] = Case(
-                key=key, citation=f"{key} (KLR)", title=title[:200],
-                court_code=m.group(2), year=int(m.group(1)), text=text,
+                key=key,
+                citation=f"{key} (KLR)",
+                title=title[:200],
+                court_code=m.group(2),
+                year=int(m.group(1)),
+                text=text,
             )
         if verbose:
-            print(f"[corpus] loaded {len(self.by_key)} judgments from {folder}",
-                  file=sys.stderr)
+            print(f"[corpus] loaded {len(self.by_key)} judgments from {folder}", file=sys.stderr)
 
-    def search(self, query, court=None, year_from=None, year_to=None, limit=8):
-        terms = [t for t in re.findall(r"[a-z0-9']+", query.lower())
-                 if len(t) > 2 and t not in STOP]
+    def search(
+        self,
+        query: str,
+        court: str | None = None,
+        year_from: int | None = None,
+        year_to: int | None = None,
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
+        terms = [
+            t for t in re.findall(r"[a-z0-9']+", query.lower()) if len(t) > 2 and t not in STOP
+        ]
         phrase = query.lower().strip()
         scored = []
         for case in self.by_key.values():
@@ -79,20 +111,22 @@ class LocalCorpus:
                 scored.append((score, case, low))
         scored.sort(key=lambda x: x[0], reverse=True)
 
-        results = []
+        results: list[dict[str, Any]] = []
         for score, case, low in scored[:limit]:
             hits = [low.find(t) for t in terms if low.find(t) != -1]
             pos = min(hits) if hits else 0
             court_name, weight = authority_for(case.court_code)
-            results.append({
-                "citation": case.citation,
-                "title": case.title,
-                "court": court_name,
-                "year": case.year,
-                "authority": weight,
-                "relevance_score": score,
-                "snippet": " ".join(case.text[max(0, pos - 150): pos + 250].split()),
-            })
+            results.append(
+                {
+                    "citation": case.citation,
+                    "title": case.title,
+                    "court": court_name,
+                    "year": case.year,
+                    "authority": weight,
+                    "relevance_score": score,
+                    "snippet": " ".join(case.text[max(0, pos - 150) : pos + 250].split()),
+                }
+            )
         return results
 
     def get(self, citation: str) -> Case | None:

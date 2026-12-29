@@ -16,8 +16,11 @@ def main(argv: list[str] | None = None) -> int:
         description="Kenyan case-law research assistant with HITL checkpoints.",
     )
     p.add_argument("question", nargs="*", help="research question (prompted if omitted)")
-    p.add_argument("--corpus", type=Path, help="folder of .txt judgments "
-                   "(default: $CASE_CORPUS_DIR or ./corpus)")
+    p.add_argument(
+        "--corpus",
+        type=Path,
+        help="folder of .txt judgments (default: $CASE_CORPUS_DIR or ./corpus)",
+    )
     p.add_argument("--model", help="model name (default: $KCR_MODEL)")
     args = p.parse_args(argv)
 

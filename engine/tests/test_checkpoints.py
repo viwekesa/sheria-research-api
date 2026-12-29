@@ -1,8 +1,8 @@
 import json
 
-from kenya_case_research import config
-from kenya_case_research.checkpoints import redact, sanitize_query
 from conftest import scripted_input
+from kenya_case_research import config
+from kenya_case_research.checkpoints import Redaction, redact, sanitize_query
 
 
 def test_redact_identifiers():
@@ -24,7 +24,20 @@ def test_send_logs_only_redacted_text():
 
 
 def test_edit_then_send_and_cancel():
-    assert sanitize_query("x 12345678", scripted_input("e", "clean question", "s")) == "clean question"
+    edited = sanitize_query("x 12345678", scripted_input("e", "clean question", "s"))
+    assert edited == "clean question"
     assert sanitize_query("anything", scripted_input("c")) is None
-    events = [json.loads(l)["event"] for l in config.audit_path().read_text().splitlines()]
+    events = [json.loads(line)["event"] for line in config.audit_path().read_text().splitlines()]
     assert events == ["outbound_approved", "outbound_cancelled"]
+
+
+def test_redact_returns_structured_counts():
+    out, found = redact("a@b.co and c@d.co call 0712345678")
+    assert out == "[EMAIL] and [EMAIL] call [PHONE]"
+    assert found == [Redaction("EMAIL", 2), Redaction("PHONE", 1)]
+
+
+def test_spaced_phone_is_a_known_miss():
+    # Known limitation (ENGINE_DESIGN section 10): the advocate is the control.
+    out, found = redact("call 0712 345 678")
+    assert out == "call 0712 345 678" and found == []
