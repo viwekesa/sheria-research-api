@@ -308,3 +308,13 @@ Deliberately **not** adding: an SSE library (hand-rolled `StreamingResponse`), `
 - Spec coverage: five requested items mapped to sections 1-5; all contract endpoints placed (docx after Slice 6); all eight non-negotiable rules have a named test.
 - Types: `RunState`, `ApprovalRequest`, `ApprovalDecision`, `ModelResponse`, `StateStore.save(expected_version)` are used with the same names in Slices 1, 3 and 4.
 - Gaps flagged rather than assumed: engine missing from repo, rule 6 behaviour change, expiry semantics, dependency list.
+
+
+---
+
+## Deviations recorded during implementation
+
+- **Slice 3 migrations:** `0002` holds `runs` and `idempotency_keys`; `approvals` and `run_events` move to the slices that use them (Slices 4 and 5). Audit is `0003`.
+- **Run visibility:** runs are private to their creator (not firm-wide), and only `advocate` may use the run endpoints. Least privilege; relax deliberately if the firm wants shared runs.
+- **Test runner:** `scripts/test.sh` runs the suite inside a container on the database container's network, so no database port is published. Colima does not tunnel loopback-only mappings, and publishing on all interfaces was rejected.
+- **Provisioning:** firms and users are created on first sight from token claims and committed immediately (a user id bound to another firm is refused); a test caught that this must not depend on a later write.

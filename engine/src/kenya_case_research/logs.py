@@ -12,7 +12,7 @@ Rules, which mirror the project's confidentiality rules:
 
 import logging
 import sys
-from typing import Any, TextIO
+from typing import Any, TextIO, cast
 
 import structlog
 from structlog.typing import EventDict, FilteringBoundLogger, Processor
@@ -33,6 +33,17 @@ SENSITIVE_KEYS = frozenset(
         "note",
     }
 )
+
+
+class _CurrentStderr:
+    """Resolves `sys.stderr` on every write, so logs follow stderr redirection (tests, daemons)
+    instead of holding a stream that may later be closed."""
+
+    def write(self, text: str) -> int:
+        return sys.stderr.write(text)
+
+    def flush(self) -> None:
+        sys.stderr.flush()
 
 
 def scrub_sensitive(_logger: Any, _method: str, event_dict: EventDict) -> EventDict:
@@ -59,7 +70,7 @@ def configure_logging(
     structlog.configure(
         processors=processors,
         wrapper_class=structlog.make_filtering_bound_logger(level_no),
-        logger_factory=structlog.PrintLoggerFactory(file=stream or sys.stderr),
+        logger_factory=structlog.PrintLoggerFactory(file=stream or cast(TextIO, _CurrentStderr())),
         cache_logger_on_first_use=False,
     )
 

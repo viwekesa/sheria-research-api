@@ -2,7 +2,7 @@
 
 FastAPI backend for a Kenyan case-law research assistant used by advocates at law firms. It wraps a research engine as a resumable, multi-tenant HTTP service, so an AI agent can search a firm's corpus of judgments and draft a research note while the **advocate stays in control through three human checkpoints**.
 
-> **Status:** proof of concept, in development. **Built so far:** the research engine in `engine/` as a resumable state machine (slice 1), and the FastAPI skeleton (slice 2): config, OIDC auth plus a dev stub, problem+json errors, request logging, `GET /api/v1/health`, `GET /api/v1/me` and the OpenAPI export. **Not built yet:** the database and the run, case, admin and audit endpoints. Sections below marked *(target)* describe the intended setup. See `docs/API_CONTRACT.md` for the current draft of the API.
+> **Status:** proof of concept, in development. **Built so far:** the research engine in `engine/` as a resumable state machine (slice 1), the FastAPI skeleton (slice 2), and **Checkpoint 1** (slice 3): Postgres schema and migrations, an append-only audit trail, and `POST /runs`, `POST /runs/{id}/outbound`, `GET /runs/{id}`, `GET /runs`, `POST /runs/{id}/cancel` with idempotency keys, expiry, and in-process advancing of runs. **Not built yet:** authority approvals and the final note (checkpoints 2 and 3 over HTTP), SSE events, the case and admin and audit endpoints, and a per-firm corpus (until then every firm's corpus is empty, so the model finds no judgments). Sections below marked *(target)* describe the intended setup. See `docs/API_CONTRACT.md` for the current draft of the API.
 >
 > **Research aid, not legal advice.** Every authority must be verified against the official report, and subsequent history (appeals, overruling, statutory amendment) must be checked by the advocate.
 
@@ -60,15 +60,17 @@ sheria-research-api/
 │       ├── checkpoints.py  # Checkpoint 1: redaction
 │       ├── audit_report.py # Checkpoint 3: citation audit
 │       └── agent.py        # console driver used by the CLI
-├── app/                    # (target) not created yet
+├── app/
 │   ├── main.py
-│   ├── api/                # routers: runs, cases, admin, audit, health
-│   ├── core/               # config, auth, logging, errors
-│   ├── db/                 # SQLAlchemy models, Alembic migrations
+│   ├── api/                # routers: health, me, runs (cases, admin, audit to come)
+│   ├── core/               # config, auth, logging, errors, request-log middleware
+│   ├── db/                 # SQLAlchemy models, tenant-scoped repos, Alembic migrations
 │   ├── schemas/            # Pydantic models (generate the OpenAPI contract)
-│   ├── services/           # run orchestration, approvals, corpus ingest, exports
+│   ├── services/           # run lifecycle, advancer, audit writer, idempotency
 │   └── export_openapi.py
-├── tests/                  # (target) app tests; engine tests live in engine/tests
+├── alembic.ini, docker-compose.yml, openapi.json
+├── scripts/test.sh         # runs the suite against Postgres with no published port
+├── tests/                  # app tests (api, services, tenancy, db); engine tests live in engine/tests
 └── docs/
     ├── API_CONTRACT.md
     └── ENGINE_DESIGN.md
@@ -108,7 +110,20 @@ curl localhost:8000/api/v1/health
 curl localhost:8000/api/v1/me -H "Authorization: Bearer dev:advocate:$(uuidgen):$(uuidgen)"
 ```
 
-Outside `APP_ENV=dev` the service refuses to start without `OIDC_ISSUER` and `OIDC_AUDIENCE`, and dev tokens are rejected. `APP_ENV` defaults to `prod`. Until the users and firms tables exist (slice 3) the principal comes from token claims: `sub`, `name`, `role`, `firm_id`, `firm_name`.
+Outside `APP_ENV=dev` the service refuses to start without `OIDC_ISSUER` and `OIDC_AUDIENCE`, and dev tokens are rejected. `APP_ENV` defaults to `prod`. The principal comes from token claims (`sub`, `name`, `role`, `firm_id`, `firm_name`); the firm and user rows are provisioned on first use, and a user id that is already bound to another firm is refused. The run endpoints need `DATABASE_URL` and (to send a question) `ANTHROPIC_API_KEY`; without them they answer 503 `db.not_configured` / `model.not_configured` rather than guessing.
+
+#### Database and tests
+
+```bash
+docker compose up -d db                      # throwaway Postgres 16 (synthetic data only)
+export DATABASE_URL=postgresql+psycopg://sheria:sheria@localhost:54329/sheria_test
+uv run alembic upgrade head
+scripts/test.sh                              # whole suite against that database
+```
+
+`scripts/test.sh` runs the tests in a container that shares the database container's network, so **no database port is published**. This matters on Colima, which only tunnels `0.0.0.0` mappings to the host (the compose file maps to `127.0.0.1`, which works on Docker Desktop but is not reachable from the host under Colima). On Docker Desktop you can also run `uv run pytest` directly. If Postgres is unreachable the suite fails loudly instead of skipping, so the tenancy and audit tests cannot be silently skipped.
+
+Run state lives in Postgres, so a restart loses nothing. Runs a crashed process left in `running` are re-advanced on startup. The application's database role should be granted only `INSERT` and `SELECT` on `audit_events` (a trigger also rejects `UPDATE`, `DELETE` and `TRUNCATE` for everyone, the owner included).
 
 ### Still to come *(target)*
 
@@ -131,7 +146,7 @@ uv run uvicorn app.main:app --reload
 
 Interactive API docs are served at `http://localhost:8000/docs` while running.
 
-### Configuration *(target)*
+### Configuration
 
 All configuration is through environment variables. No secrets are committed.
 
@@ -141,21 +156,25 @@ All configuration is through environment variables. No secrets are committed.
 | `DATABASE_URL` | Postgres connection string |
 | `ANTHROPIC_API_KEY` | Model access |
 | `KCR_MODEL` | Model name used by the engine |
-| `CORPUS_STORAGE` | Where judgment text is stored (local path or S3-compatible bucket) |
+| `CORPUS_STORAGE` | *(target)* Where judgment text is stored (local path or S3-compatible bucket) |
 | `OIDC_ISSUER`, `OIDC_AUDIENCE` | Token validation |
-| `APPROVAL_TTL_MINUTES` | How long a pending approval waits before it expires to deny |
+| `OUTBOUND_TTL_MINUTES` | How long an unconfirmed question waits before the run expires (default 1440) |
+| `APPROVAL_TTL_MINUTES` | How long a pending authority approval waits before it expires to deny (default 1440) |
 | `OIDC_JWKS_URL` | Optional; defaults to `{OIDC_ISSUER}/.well-known/jwks.json` |
 | `CORS_ORIGINS` | Allowed web origins, comma-separated |
 | `LOG_LEVEL`, `JSON_LOGS` | Log verbosity (default `INFO`) and JSON lines (default on except in dev) |
 
-### Commands for the app *(target)*
+### Commands for the app
 
 ```bash
+uv run ruff check . && uv run ruff format --check .
 uv run mypy app engine/src
-uv run python -m app.export_openapi > openapi.json # contract for the web repo
+uv run python -m app.export_openapi > openapi.json # contract for the web repo (a test fails if stale)
 ```
 
-## API overview *(target; none of these endpoints exist yet)*
+## API overview
+
+**Built:** `GET /health`, `GET /me`, `POST /runs`, `POST /runs/{id}/outbound`, `GET /runs/{id}`, `GET /runs`, `POST /runs/{id}/cancel`. **Target:** everything else in the table. Runs are private to the advocate who created them (another user in the same firm gets 404).
 
 Base path `/api/v1`. Bearer JWT. Roles: `advocate`, `admin`, `compliance`. The firm is taken from the token, never from the request body.
 
@@ -166,7 +185,7 @@ Base path `/api/v1`. Bearer JWT. Roles: `advocate`, `admin`, `compliance`. The f
 | Admin and compliance | `POST /admin/corpus`, `GET /admin/corpus/stats`, `GET /audit` |
 | Meta | `GET /health`, `GET /me` |
 
-Errors use `application/problem+json`. Lists use cursor pagination. Approval endpoints accept an `Idempotency-Key`. Full shapes are in [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md).
+Errors use `application/problem+json`. Lists use cursor pagination. Outbound and cancel (and, later, approval) endpoints accept an `Idempotency-Key`; a repeat returns the original response with an `Idempotent-Replay: true` header. Full shapes are in [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md).
 
 ## Corpus and data sourcing
 

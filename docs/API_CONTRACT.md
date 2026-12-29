@@ -8,6 +8,11 @@ Source of truth moves to the backend's exported `openapi.json` once it exists. U
 - Errors are `application/problem+json`: `{ "type": "run.not_found", "title": "...", "status": 404, "detail": "...", "instance": "/api/v1/runs/..." }`.
 - Lists use cursor pagination: `?limit=20&cursor=...` returning `{ "items": [...], "next_cursor": "..."|null }`.
 - Stable error `type` codes so far: `auth.unauthorized` (401), `auth.forbidden` (403), `request.validation` (422, with `errors: [{loc, msg, type}]` and never the input values), `route.not_found` (404), `route.method_not_allowed` (405), `server.error` (500, generic). Domain codes such as `run.not_found` arrive with their slices. Every response carries an `X-Request-ID` header.
+- More stable error types: `run.not_found` (404; also returned for another user's or firm's run, never 403), `run.invalid_state` (409), `run.expired` (409, the outbound approval timed out and the run is now `expired`), `idempotency.key_reuse` (422), `request.invalid_cursor` (422), `model.not_configured` (503), `db.not_configured` (503).
+- Runs are visible only to the advocate who created them; only the `advocate` role may use the run endpoints.
+- `Idempotency-Key` (1-200 chars of `[A-Za-z0-9_.:-]`) is accepted on `/outbound` and `/cancel`. A repeat of the same request returns the original response with `Idempotent-Replay: true` and has no further effect; the same key with a different request is 422.
+- `Run.note` is `null` until the note slice; `Run.pending_approvals` is populated from `awaiting_authority_approval` runs. `Run.expires_at` is the outbound deadline while awaiting outbound approval and the earliest pending approval deadline while awaiting authority approvals.
+- `POST /runs/{id}/outbound` with `send` returns immediately with `status: running`; the run advances in the background and the client polls `GET /runs/{id}` (SSE arrives later).
 - `GET /health` and `GET /me` live under the base path (`/api/v1/health`, `/api/v1/me`).
 - State-changing POSTs that approve or deny accept an `Idempotency-Key` header; repeats return the original result.
 - The raw question text is never stored or logged by the server (see Checkpoint 1).

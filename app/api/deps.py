@@ -1,17 +1,21 @@
 """Auth dependencies. Handlers are async so the contextvars bound here (firm_id, user_id,
 role) are visible to the request-log middleware after the response."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Annotated
 
 import structlog
-from fastapi import Depends, Request
+from fastapi import Depends, Header, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from kenya_case_research.logs import get_logger
+from sqlalchemy.orm import Session
 
 from app.core.auth import Authenticator, InvalidToken, Principal, Role
 from app.core.errors import ProblemError
+from app.db.runs import ensure_principal
+from app.services.container import Services
+from app.services.runs import RunService
 
 log = get_logger(__name__)
 bearer_scheme = HTTPBearer(auto_error=False, bearerFormat="JWT", description="OIDC bearer JWT")
@@ -61,3 +65,56 @@ def require_role(*roles: Role) -> Callable[..., Awaitable[Principal]]:
         return principal
 
     return dependency
+
+
+AdvocatePrincipal = Annotated[Principal, Depends(require_role(Role.ADVOCATE))]
+
+
+def get_services(request: Request) -> Services:
+    services: Services = request.app.state.services
+    return services
+
+
+ServicesDep = Annotated[Services, Depends(get_services)]
+
+
+def get_session(services: ServicesDep) -> Iterator[Session]:
+    """One session per request. Services commit explicitly; anything uncommitted is rolled
+    back when the session closes."""
+    if services.sessions is None:
+        raise ProblemError("db.not_configured", "The database is not configured", 503)
+    with services.sessions() as session:
+        yield session
+
+
+SessionDep = Annotated[Session, Depends(get_session)]
+
+
+def get_run_service(
+    principal: AdvocatePrincipal, session: SessionDep, services: ServicesDep
+) -> RunService:
+    ok = ensure_principal(
+        session,
+        firm_id=principal.firm_id,
+        firm_name=principal.firm_name,
+        user_id=principal.user_id,
+        user_name=principal.name,
+        role=principal.role.value,
+    )
+    session.commit()  # provisioning is idempotent and must survive read-only requests
+    if not ok:  # the user id is already bound to another firm: fail closed
+        log.warning("principal_firm_mismatch")
+        raise ProblemError("auth.forbidden", "Forbidden", 403)
+    return RunService(
+        session,
+        principal,
+        clock=services.clock,
+        source_for=services.source_for,
+        cfg=services.service_cfg,
+    )
+
+
+RunServiceDep = Annotated[RunService, Depends(get_run_service)]
+IdempotencyKeyHeader = Annotated[
+    str | None, Header(alias="Idempotency-Key", min_length=1, max_length=200, pattern=r"^[\w.:-]+$")
+]

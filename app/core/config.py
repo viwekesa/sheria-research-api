@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     oidc_jwks_url: str | None = None  # default: {issuer}/.well-known/jwks.json
 
     cors_origins: Annotated[list[str], NoDecode] = []
+
+    database_url: str | None = None
+    anthropic_api_key: SecretStr | None = None
+    outbound_ttl_minutes: int = 1440  # an unconfirmed question expires (to deny) after this
+    approval_ttl_minutes: int = 1440  # an undecided authority approval expires to deny
+    recover_on_startup: bool = True  # re-advance runs a crashed process left in `running`
 
     log_level: str = "INFO"
     json_logs: bool | None = None  # default: JSON everywhere except dev

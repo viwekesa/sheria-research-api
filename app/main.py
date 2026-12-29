@@ -1,21 +1,35 @@
 """FastAPI app factory. Routers hold no business logic; auth is a dependency."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
+from uuid import UUID
 
 from fastapi import FastAPI
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
+from kenya_case_research.anthropic_client import AnthropicModelClient
 from kenya_case_research.logs import get_logger
+from kenya_case_research.machine import RunConfig
+from kenya_case_research.ports import Clock, ModelClient, SystemClock
+from sqlalchemy.orm import Session, sessionmaker
 
-from app.api import health, me
+from app.api import health, me, runs
 from app.core.auth import TokenVerifier, build_authenticator
 from app.core.config import Settings
 from app.core.errors import PROBLEM_JSON, register_error_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import RequestLogMiddleware
+from app.db.session import make_engine, make_session_factory
 from app.schemas.common import ProblemDetails
+from app.services.advancer import RunAdvancer
+from app.services.container import Services
+from app.services.corpus import EmptyCorpus
+from app.services.runs import ServiceConfig
+from app.services.views import SourceFactory
 
 log = get_logger(__name__)
 TITLE, VERSION = "Kenya Legal Research API", "0.1.0"
@@ -41,12 +55,72 @@ def _problem_openapi(app: FastAPI) -> dict[str, Any]:
     return schema
 
 
+def _default_source(_firm_id: UUID) -> EmptyCorpus:
+    return EmptyCorpus()
+
+
+def _build_model(settings: Settings) -> ModelClient | None:
+    if settings.anthropic_api_key is None:
+        return None
+    import anthropic
+
+    client = anthropic.Anthropic(api_key=settings.anthropic_api_key.get_secret_value())
+    return AnthropicModelClient(client=client)
+
+
+def build_services(
+    settings: Settings,
+    *,
+    session_factory: "sessionmaker[Session] | None",
+    model_client: ModelClient | None,
+    source_for: SourceFactory | None,
+    clock: Clock | None,
+) -> Services:
+    clock = clock or SystemClock()
+    source_for = source_for or _default_source
+    engine = None
+    if session_factory is None and settings.database_url:
+        engine = make_engine(settings.database_url)
+        session_factory = make_session_factory(engine)
+    model = model_client or _build_model(settings)
+    advancer = None
+    if session_factory is not None and model is not None:
+        cfg = RunConfig(approval_ttl=timedelta(minutes=settings.approval_ttl_minutes))
+        advancer = RunAdvancer(session_factory, model, source_for, clock, cfg)
+    return Services(
+        sessions=session_factory,
+        clock=clock,
+        source_for=source_for,
+        model=model,
+        advancer=advancer,
+        service_cfg=ServiceConfig(
+            outbound_ttl=timedelta(minutes=settings.outbound_ttl_minutes),
+            model_available=advancer is not None,
+        ),
+        engine=engine,
+    )
+
+
 def create_app(
-    settings: Settings | None = None, *, verifier: TokenVerifier | None = None
+    settings: Settings | None = None,
+    *,
+    verifier: TokenVerifier | None = None,
+    session_factory: "sessionmaker[Session] | None" = None,
+    model_client: ModelClient | None = None,
+    source_for: SourceFactory | None = None,
+    clock: Clock | None = None,
 ) -> FastAPI:
+    """Collaborators are injected so tests never touch the network or a real model."""
     settings = settings or Settings()
     setup_logging(settings)
     authenticator = build_authenticator(settings, verifier)  # raises ConfigError: fail closed
+    services = build_services(
+        settings,
+        session_factory=session_factory,
+        model_client=model_client,
+        source_for=source_for,
+        clock=clock,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -56,8 +130,17 @@ def create_app(
             env=settings.app_env.value,
             dev_auth=settings.dev_auth_enabled,
             oidc_configured=bool(settings.oidc_issuer),
+            database=services.sessions is not None,
+            model=services.model is not None,
         )
+        recovery = None
+        if settings.recover_on_startup and services.advancer is not None:
+            recovery = asyncio.create_task(run_in_threadpool(services.advancer.recover))
         yield
+        if recovery is not None:
+            await recovery
+        if services.engine is not None:
+            services.engine.dispose()
         log.info("app_stopped")
 
     in_dev = settings.dev_auth_enabled
@@ -71,6 +154,7 @@ def create_app(
         responses={500: {"model": ProblemDetails}},
     )
     app.state.authenticator = authenticator
+    app.state.services = services
     register_error_handlers(app)
     if settings.cors_origins:
         app.add_middleware(
@@ -78,10 +162,10 @@ def create_app(
             allow_origins=settings.cors_origins,
             allow_methods=["GET", "POST"],
             allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Last-Event-ID"],
-            expose_headers=["X-Request-ID"],
+            expose_headers=["X-Request-ID", "Idempotent-Replay"],
         )
     app.add_middleware(RequestLogMiddleware)  # outermost app middleware
-    for router in (health.router, me.router):
+    for router in (health.router, me.router, runs.router):
         app.include_router(router, prefix=settings.api_prefix)
     app.openapi = lambda: _problem_openapi(app)  # type: ignore[method-assign]
     log.debug("app_created", routes=len(app.routes))
