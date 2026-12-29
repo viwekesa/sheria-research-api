@@ -7,6 +7,8 @@ Source of truth moves to the backend's exported `openapi.json` once it exists. U
 - IDs are UUIDs. Timestamps are UTC ISO-8601 strings.
 - Errors are `application/problem+json`: `{ "type": "run.not_found", "title": "...", "status": 404, "detail": "...", "instance": "/api/v1/runs/..." }`.
 - Lists use cursor pagination: `?limit=20&cursor=...` returning `{ "items": [...], "next_cursor": "..."|null }`.
+- Stable error `type` codes so far: `auth.unauthorized` (401), `auth.forbidden` (403), `request.validation` (422, with `errors: [{loc, msg, type}]` and never the input values), `route.not_found` (404), `route.method_not_allowed` (405), `server.error` (500, generic). Domain codes such as `run.not_found` arrive with their slices. Every response carries an `X-Request-ID` header.
+- `GET /health` and `GET /me` live under the base path (`/api/v1/health`, `/api/v1/me`).
 - State-changing POSTs that approve or deny accept an `Idempotency-Key` header; repeats return the original result.
 - The raw question text is never stored or logged by the server (see Checkpoint 1).
 

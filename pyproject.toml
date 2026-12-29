@@ -3,10 +3,21 @@ name = "kenya-legal-research-api"
 version = "0.1.0"
 description = "FastAPI backend for the Kenyan case-law research assistant."
 requires-python = ">=3.12"
-dependencies = ["kenya-case-research"]
+dependencies = [
+    "fastapi>=0.170.3",
+    "kenya-case-research",
+    "pydantic-settings>=2.16.4",
+    "pyjwt[crypto]>=2.15.1",
+    "uvicorn>=0.58.0",
+]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff", "mypy"]
+dev = [
+    "pytest>=8",
+    "ruff",
+    "mypy",
+    "httpx>=0.29.0",
+]
 
 [tool.uv.workspace]
 members = ["engine"]
@@ -15,8 +26,9 @@ members = ["engine"]
 kenya-case-research = { workspace = true }
 
 [tool.pytest.ini_options]
-testpaths = ["engine/tests"]
-pythonpath = ["engine/tests"]
+testpaths = ["engine/tests", "tests"]
+pythonpath = ["engine/tests", "."]
+addopts = "--import-mode=importlib"
 
 [tool.ruff]
 line-length = 100

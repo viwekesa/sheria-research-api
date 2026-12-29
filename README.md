@@ -2,7 +2,7 @@
 
 FastAPI backend for a Kenyan case-law research assistant used by advocates at law firms. It wraps a research engine as a resumable, multi-tenant HTTP service, so an AI agent can search a firm's corpus of judgments and draft a research note while the **advocate stays in control through three human checkpoints**.
 
-> **Status:** proof of concept, in development. **Built so far:** the research engine in `engine/`, refactored into a resumable state machine (slice 1), with a console CLI and an offline test suite. **Not built yet:** the FastAPI app, database, auth and every HTTP endpoint. Sections below marked *(target)* describe the intended setup. See `docs/API_CONTRACT.md` for the current draft of the API.
+> **Status:** proof of concept, in development. **Built so far:** the research engine in `engine/` as a resumable state machine (slice 1), and the FastAPI skeleton (slice 2): config, OIDC auth plus a dev stub, problem+json errors, request logging, `GET /api/v1/health`, `GET /api/v1/me` and the OpenAPI export. **Not built yet:** the database and the run, case, admin and audit endpoints. Sections below marked *(target)* describe the intended setup. See `docs/API_CONTRACT.md` for the current draft of the API.
 >
 > **Research aid, not legal advice.** Every authority must be verified against the official report, and subsequent history (appeals, overruling, statutory amendment) must be checked by the advocate.
 
@@ -82,7 +82,7 @@ sheria-research-api/
 uv sync
 uv run pytest -q                                   # engine tests, offline
 uv run ruff check . && uv run ruff format --check .
-uv run mypy engine/src
+uv run mypy app engine/src
 export ANTHROPIC_API_KEY=...                       # only for real runs, never for tests
 uv run kenya-research --corpus ./corpus "Your research question"   # console flow with all 3 checkpoints
 ```
@@ -99,7 +99,18 @@ The engine logs with [structlog](https://www.structlog.org/): key/value events s
 uv run kenya-research --log-level INFO --corpus ./corpus "Your research question"
 ```
 
-### The HTTP service *(target)*
+### The HTTP service
+
+```bash
+APP_ENV=dev uv run uvicorn app.main:app --reload     # dev: docs at /docs, dev auth stub enabled
+curl localhost:8000/api/v1/health
+# dev auth stub (APP_ENV=dev only): Authorization: Bearer dev:<role>:<firm-uuid>:<user-uuid>
+curl localhost:8000/api/v1/me -H "Authorization: Bearer dev:advocate:$(uuidgen):$(uuidgen)"
+```
+
+Outside `APP_ENV=dev` the service refuses to start without `OIDC_ISSUER` and `OIDC_AUDIENCE`, and dev tokens are rejected. `APP_ENV` defaults to `prod`. Until the users and firms tables exist (slice 3) the principal comes from token claims: `sub`, `name`, `role`, `firm_id`, `firm_name`.
+
+### Still to come *(target)*
 
 ### Prerequisites
 
@@ -113,7 +124,7 @@ uv run kenya-research --log-level INFO --corpus ./corpus "Your research question
 ```bash
 git clone <repo-url> sheria-research-api && cd sheria-research-api
 uv sync
-cp .env.example .env            # (target) not created yet; then fill in values
+cp .env.example .env            # then fill in values
 uv run alembic upgrade head
 uv run uvicorn app.main:app --reload
 ```
@@ -133,7 +144,9 @@ All configuration is through environment variables. No secrets are committed.
 | `CORPUS_STORAGE` | Where judgment text is stored (local path or S3-compatible bucket) |
 | `OIDC_ISSUER`, `OIDC_AUDIENCE` | Token validation |
 | `APPROVAL_TTL_MINUTES` | How long a pending approval waits before it expires to deny |
-| `CORS_ORIGINS` | Allowed web origins |
+| `OIDC_JWKS_URL` | Optional; defaults to `{OIDC_ISSUER}/.well-known/jwks.json` |
+| `CORS_ORIGINS` | Allowed web origins, comma-separated |
+| `LOG_LEVEL`, `JSON_LOGS` | Log verbosity (default `INFO`) and JSON lines (default on except in dev) |
 
 ### Commands for the app *(target)*
 
