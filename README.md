@@ -87,7 +87,17 @@ export ANTHROPIC_API_KEY=...                       # only for real runs, never f
 uv run kenya-research --corpus ./corpus "Your research question"   # console flow with all 3 checkpoints
 ```
 
-The CLI reads `CASE_CORPUS_DIR`, `KCR_MODEL` and `KCR_AUDIT_FILE` (see `engine/.env.example`). Use synthetic or lawfully held judgments only.
+The CLI reads `CASE_CORPUS_DIR`, `KCR_MODEL`, `KCR_AUDIT_FILE` and `KCR_LOG_LEVEL` (see `engine/.env.example`). Use synthetic or lawfully held judgments only.
+
+### Logging
+
+The engine logs with [structlog](https://www.structlog.org/): key/value events such as `run_started`, `model_step`, `tool_read`, `quote_not_verbatim`, `approval_requested`, `approval_decided`, `run_completed` and `run_failed`. Logs go to **stderr** (so they never mix with prompts), default to `WARNING`, and are switched on with `--log-level INFO|DEBUG` (or `KCR_LOG_LEVEL`). `--json-logs` emits one JSON object per line for production use. The web app will bind `run_id` and `firm_id` once with `structlog.contextvars.bind_contextvars` and they appear on every line.
+
+**Logs never contain the question (raw or redacted), model messages, quoted passages or judgment text.** They carry counts, lengths, citations, ids and statuses. A scrubber blanks well-known sensitive keys as a backstop, and a test runs a full flow with a sentinel question and asserts it appears nowhere in the logs. The audit trail (compliance record) is separate from logs (operations).
+
+```bash
+uv run kenya-research --log-level INFO --corpus ./corpus "Your research question"
+```
 
 ### The HTTP service *(target)*
 

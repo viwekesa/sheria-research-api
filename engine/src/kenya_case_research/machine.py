@@ -11,6 +11,7 @@ from datetime import timedelta
 from typing import Any
 
 from . import config
+from .logs import get_logger
 from .ports import AuditEvent, AuditSink, Clock, ModelClient
 from .prompts import SYSTEM_PROMPT, TOOLS
 from .sources import CaseSource
@@ -27,6 +28,7 @@ from .state import (
 from .tools import NeedsApproval, Result, ToolExecutor, tool_result
 
 Checkpoint = Callable[[RunState], None]
+log = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,7 @@ class RunConfig:
 
 def start(redacted_question: str) -> RunState:
     """Begin a run from the advocate-approved, redacted question."""
+    log.info("run_started", question_chars=len(redacted_question))
     return RunState(
         status=RunStatus.RUNNING,
         redacted_question=redacted_question,
@@ -59,6 +62,7 @@ def advance(
     """Advance until approvals are needed or the run ends. `checkpoint` is called after
     every durable step so the caller can persist; a crash resumes from the last one."""
     save = checkpoint or (lambda _s: None)
+    log.debug("advance_begin", status=state.status.value, turn=state.turn, resumed=state.turn > 0)
     executor = ToolExecutor(
         source,
         audit,
@@ -79,6 +83,12 @@ def advance(
         _run_tools(state, executor, audit)
         if state.pending:
             state.status = RunStatus.AWAITING_AUTHORITY_APPROVAL
+            log.info(
+                "awaiting_authority_approval",
+                turn=state.turn,
+                pending=len(state.pending),
+                immediate_results=len(state.turn_results),
+            )
         else:
             _finish_turn(state)
         save(state)
@@ -101,6 +111,12 @@ def resolve_approvals(
     for d in decisions:
         _apply_decision(state, d, audit)
     _finish_if_all_decided(state)
+    log.info(
+        "approvals_resolved",
+        decided=len(decisions),
+        remaining=sum(p.id not in state.decisions for p in state.pending),
+        status=state.status.value,
+    )
     return state
 
 
@@ -112,6 +128,7 @@ def expire_overdue(state: RunState, *, audit: AuditSink, clock: Clock) -> RunSta
     for p in state.pending:
         if p.id not in state.decisions and p.expires_at <= now:
             _apply_decision(state, ApprovalDecision(p.id, Decision.EXPIRED), audit)
+            log.warning("approval_expired", approval_id=p.id, citation=p.citation)
     _finish_if_all_decided(state)
     return state
 
@@ -126,6 +143,7 @@ def cancel(state: RunState, *, audit: AuditSink, clock: Clock) -> RunState:
             audit.emit(AuditEvent("authority_denied", {"citation": p.citation, "note": d.note}))
     state.status = RunStatus.CANCELLED
     audit.emit(AuditEvent("run_cancelled"))
+    log.info("run_cancelled", turn=state.turn, approvals_denied=len(state.decisions))
     return state
 
 
@@ -151,10 +169,22 @@ def _model_step(state: RunState, client: ModelClient, audit: AuditSink) -> None:
     resp = client.create(system=SYSTEM_PROMPT, tools=TOOLS, messages=state.messages)
     state.turn += 1
     state.messages.append({"role": "assistant", "content": resp.content})
+    log.info(
+        "model_step",
+        turn=state.turn,
+        stop_reason=resp.stop_reason,
+        tool_uses=sum(b.get("type") == "tool_use" for b in resp.content),
+    )
     if resp.stop_reason == "end_turn":
         state.final_text = "".join(b["text"] for b in resp.content if b.get("type") == "text")
         state.status = RunStatus.COMPLETED
         audit.emit(AuditEvent("run_completed", {"turns": state.turn}))
+        log.info(
+            "run_completed",
+            turns=state.turn,
+            authorities_saved=len(state.saved),
+            answer_chars=len(state.final_text),
+        )
     elif resp.stop_reason != "tool_use":
         _fail(state, f"unexpected_stop_reason:{resp.stop_reason}", audit)
     elif _unanswered_tool_uses(state) is None:
@@ -165,6 +195,7 @@ def _fail(state: RunState, reason: str, audit: AuditSink) -> None:
     state.status = RunStatus.FAILED
     state.failure_reason = reason
     audit.emit(AuditEvent("run_failed", {"reason": reason, "turns": state.turn}))
+    log.error("run_failed", reason=reason, turns=state.turn)
 
 
 def _run_tools(state: RunState, executor: ToolExecutor, audit: AuditSink) -> None:
@@ -178,6 +209,12 @@ def _run_tools(state: RunState, executor: ToolExecutor, audit: AuditSink) -> Non
             state.turn_results[block["id"]] = outcome.content
         elif isinstance(outcome, NeedsApproval):
             state.pending.append(outcome.request)
+            log.info(
+                "approval_requested",
+                approval_id=outcome.request.id,
+                citation=outcome.request.citation,
+                expires_at=outcome.request.expires_at.isoformat(),
+            )
             audit.emit(
                 AuditEvent(
                     "approval_requested",
@@ -194,6 +231,9 @@ def _apply_decision(state: RunState, d: ApprovalDecision, audit: AuditSink) -> N
     req = next(p for p in state.pending if p.id == d.approval_id)
     state.decisions[d.approval_id] = d
     detail = {"approval_id": req.id, "citation": req.citation, "note": d.note}
+    log.info(
+        "approval_decided", approval_id=req.id, citation=req.citation, decision=d.decision.value
+    )
     if d.decision is Decision.APPROVE:
         state.saved.append(
             SavedAuthority(req.case_key, req.citation, req.proposition, req.quoted_passage, d.note)
@@ -226,6 +266,7 @@ def _finish_if_all_decided(state: RunState) -> None:
 def _finish_turn(state: RunState) -> None:
     """Return every tool_result of the turn together, in tool_use order, in one message."""
     blocks = _unanswered_tool_uses(state) or []
+    log.debug("turn_finished", turn=state.turn, results=len(blocks))
     state.messages.append(
         {"role": "user", "content": [state.turn_results[b["id"]] for b in blocks]}
     )

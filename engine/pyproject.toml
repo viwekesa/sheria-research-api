@@ -7,7 +7,10 @@ name = "kenya-case-research"
 version = "0.1.0"
 description = "Kenyan case-law research assistant for advocates, with human-in-the-loop checkpoints."
 requires-python = ">=3.12"
-dependencies = ["anthropic"]
+dependencies = [
+    "anthropic",
+    "structlog>=26.1.0",
+]
 
 
 [project.scripts]

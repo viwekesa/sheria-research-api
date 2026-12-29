@@ -5,7 +5,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .audit import JsonlAuditSink
+from .logs import get_logger
 from .ports import AuditEvent, AuditSink
+
+log = get_logger(__name__)
 
 PII_PATTERNS = [
     ("KRA_PIN", re.compile(r"\b[AP]\d{9}[A-Z]\b", re.I)),
@@ -52,11 +55,15 @@ def sanitize_query(
         )
         choice = input_fn("[s]end / [e]dit / [c]ancel > ").strip().lower()
 
+        counts = {r.label: r.count for r in found}
         if choice == "s":
             sink.emit(AuditEvent("outbound_approved", {"query_sent": redacted}))
+            log.info("outbound_approved", chars=len(redacted), redactions=counts)
             return redacted
         if choice == "e":
+            log.info("outbound_edit_requested", redactions=counts)
             text = input_fn("Enter the revised question > ")
             continue
         sink.emit(AuditEvent("outbound_cancelled"))
+        log.info("outbound_cancelled", redactions=counts)
         return None

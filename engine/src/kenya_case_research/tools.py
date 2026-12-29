@@ -9,11 +9,13 @@ from typing import Any
 
 from .citations import norm_text
 from .courts import authority_for
+from .logs import get_logger
 from .ports import AuditEvent, AuditSink, Clock
 from .sources import CaseSource
 from .state import ApprovalRequest, RunState
 
 MIN_QUOTE_CHARS = 20
+log = get_logger(__name__)
 
 
 def tool_result(tool_use_id: str, content: Any, is_error: bool = False) -> dict[str, Any]:
@@ -71,8 +73,10 @@ class ToolExecutor:
                 return Result(self._read(tid, args, state))
             if name == "save_authority":
                 return self._save(tid, args, state)
+            log.warning("unknown_tool_denied", tool=name)
             return Result(tool_result(tid, f"Unknown tool {name}", True))
         except Exception as e:  # report to the model; never crash the run
+            log.warning("tool_error", tool=name, error_type=type(e).__name__, exc_info=True)
             self._audit.emit(AuditEvent("tool_error", {"tool": name, "error": str(e)}))
             return Result(tool_result(tid, f"Tool failed: {e}", True))
 
@@ -85,11 +89,18 @@ class ToolExecutor:
             limit=self._search_limit,
         )
         self._audit.emit(AuditEvent("search", {"args": args, "n_hits": len(hits)}))
+        log.info(
+            "tool_search",
+            n_hits=len(hits),
+            query_chars=len(str(args["query"])),
+            court=args.get("court"),
+        )
         return tool_result(tid, hits or "No matching judgments in the corpus.")
 
     def _read(self, tid: str, args: dict[str, Any], state: RunState) -> dict[str, Any]:
         case = self._source.get(args["citation"])
         if not case:
+            log.info("tool_read_not_found")
             return tool_result(
                 tid, "Not found. Use the neutral citation, e.g. [2021] KEHC 123 (KLR).", True
             )
@@ -98,6 +109,7 @@ class ToolExecutor:
         nxt = offset + self._chunk
         court_name, weight = authority_for(case.court_code)
         self._audit.emit(AuditEvent("read", {"citation": case.citation, "offset": offset}))
+        log.info("tool_read", citation=case.citation, offset=offset, total_chars=len(case.text))
         return tool_result(
             tid,
             {
@@ -118,6 +130,11 @@ class ToolExecutor:
         # model has actually seen the text it is quoting.
         opened_at = state.opened.get(case.key) if case else None
         if case is None or opened_at is None or opened_at >= state.turn:
+            log.warning(
+                "save_rejected_not_read",
+                known_case=case is not None,
+                opened_this_turn=opened_at == state.turn,
+            )
             return Result(
                 tool_result(
                     tid,
@@ -128,6 +145,7 @@ class ToolExecutor:
 
         quote = str(args["quoted_passage"]).strip()
         if len(quote) < MIN_QUOTE_CHARS:
+            log.warning("save_rejected_short_quote", citation=case.citation, chars=len(quote))
             return Result(
                 tool_result(tid, "quoted_passage is too short; quote the operative passage.", True)
             )
@@ -135,6 +153,7 @@ class ToolExecutor:
         # Programmatic gate first: no human time is spent on a quote that is not there.
         if norm_text(quote) not in norm_text(case.text):
             self._audit.emit(AuditEvent("quote_not_found", {"citation": case.citation}))
+            log.warning("quote_not_verbatim", citation=case.citation, quote_chars=len(quote))
             return Result(
                 tool_result(
                     tid,
@@ -144,6 +163,7 @@ class ToolExecutor:
                 )
             )
 
+        log.info("quote_verified", citation=case.citation, quote_chars=len(quote))
         return NeedsApproval(
             ApprovalRequest(
                 id=str(uuid.uuid4()),
