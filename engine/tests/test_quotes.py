@@ -51,3 +51,32 @@ def test_in_memory_corpus_search_and_get() -> None:
     hits = corpus.search("veil of incorporation", None, None, None, 5)
     assert [h["citation"] for h in hits] == ["[2022] KEHC 7 (KLR)"]
     assert corpus.search("veil", "KECA", None, None, 5) == []
+
+
+def test_parse_judgment_reads_citation_title_and_court() -> None:
+    from kenya_case_research.sources import parse_judgment
+
+    case = parse_judgment("\n\n  Alpha Ltd v Beta Bank  \nSYNTHETIC\n[2020] KEHC 321 (KLR)\nBody.")
+    assert case is not None
+    assert (case.key, case.citation, case.court_code, case.year) == (
+        "[2020] KEHC 321",
+        "[2020] KEHC 321 (KLR)",
+        "KEHC",
+        2020,
+    )
+    assert case.title == "Alpha Ltd v Beta Bank"
+
+
+def test_parse_judgment_without_citation_is_none() -> None:
+    from kenya_case_research.sources import parse_judgment
+
+    assert parse_judgment("A judgment with no neutral citation at all.") is None
+    assert parse_judgment("") is None
+
+
+def test_parse_judgment_finds_a_late_citation_and_truncates_titles() -> None:
+    from kenya_case_research.sources import parse_judgment
+
+    text = "T" * 500 + "\n" + ("filler " * 600) + "\n[2018] KECA 77 (KLR)"
+    case = parse_judgment(text)
+    assert case is not None and case.key == "[2018] KECA 77" and len(case.title) == 200

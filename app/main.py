@@ -18,7 +18,7 @@ from kenya_case_research.machine import RunConfig
 from kenya_case_research.ports import Clock, ModelClient, SystemClock
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api import cases, events, health, me, runs
+from app.api import admin, audit, cases, events, health, me, runs
 from app.core.auth import TokenVerifier, build_authenticator
 from app.core.config import Settings
 from app.core.errors import PROBLEM_JSON, register_error_handlers
@@ -28,7 +28,8 @@ from app.db.session import make_engine, make_session_factory
 from app.schemas.common import ProblemDetails
 from app.services.advancer import RunAdvancer
 from app.services.container import Services
-from app.services.corpus import CorpusCatalog, EmptyCorpus, LocalJudgmentStore
+from app.services.corpus import CorpusCatalog, EmptyCorpus, JudgmentStore, LocalJudgmentStore
+from app.services.corpus_admin import UploadLimits
 from app.services.events import RunEventReader, StreamConfig
 from app.services.runs import ServiceConfig
 from app.services.sweeper import Sweeper
@@ -88,17 +89,19 @@ def build_services(
     model_client: ModelClient | None,
     source_for: SourceFactory | None,
     clock: Clock | None,
+    judgment_store: JudgmentStore | None = None,
 ) -> Services:
     clock = clock or SystemClock()
     engine = None
     if session_factory is None and settings.database_url:
         engine = make_engine(settings.database_url)
         session_factory = make_session_factory(engine)
+    if session_factory is not None and judgment_store is None:
+        judgment_store = LocalJudgmentStore(Path(settings.judgment_store_dir))
     if source_for is None:
         source_for = _default_source
-        if session_factory is not None:
-            store = LocalJudgmentStore(Path(settings.judgment_store_dir))
-            source_for = CorpusCatalog(session_factory, store).source_for
+        if session_factory is not None and judgment_store is not None:
+            source_for = CorpusCatalog(session_factory, judgment_store).source_for
     model = model_client or _build_model(settings)
     advancer = None
     sweeper = None
@@ -122,7 +125,9 @@ def build_services(
             poll_seconds=settings.sse_poll_interval_seconds,
             max_seconds=settings.sse_max_stream_seconds,
         ),
+        upload_limits=UploadLimits(settings.max_upload_files, settings.max_upload_bytes),
         events=RunEventReader(session_factory) if session_factory is not None else None,
+        judgments=judgment_store,
         engine=engine,
     )
 
@@ -135,6 +140,7 @@ def create_app(
     model_client: ModelClient | None = None,
     source_for: SourceFactory | None = None,
     clock: Clock | None = None,
+    judgment_store: JudgmentStore | None = None,
 ) -> FastAPI:
     """Collaborators are injected so tests never touch the network or a real model."""
     settings = settings or Settings()
@@ -146,6 +152,7 @@ def create_app(
         model_client=model_client,
         source_for=source_for,
         clock=clock,
+        judgment_store=judgment_store,
     )
 
     @asynccontextmanager
@@ -195,7 +202,15 @@ def create_app(
             expose_headers=["X-Request-ID", "Idempotent-Replay"],
         )
     app.add_middleware(RequestLogMiddleware)  # outermost app middleware
-    for router in (health.router, me.router, runs.router, events.router, cases.router):
+    for router in (
+        health.router,
+        me.router,
+        runs.router,
+        events.router,
+        cases.router,
+        admin.router,
+        audit.router,
+    ):
         app.include_router(router, prefix=settings.api_prefix)
     app.openapi = lambda: _problem_openapi(app)  # type: ignore[method-assign]
     log.debug("app_created", routes=len(app.routes))

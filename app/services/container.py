@@ -7,6 +7,8 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.services.advancer import RunAdvancer
+from app.services.corpus import JudgmentStore
+from app.services.corpus_admin import UploadLimits
 from app.services.events import RunEventReader, StreamConfig
 from app.services.runs import ServiceConfig
 from app.services.sweeper import Sweeper
@@ -23,5 +25,7 @@ class Services:
     sweeper: Sweeper | None
     service_cfg: ServiceConfig
     stream_cfg: StreamConfig
+    upload_limits: UploadLimits
+    judgments: JudgmentStore | None = None
     events: RunEventReader | None = None
     engine: Engine | None = None  # set when this process created the engine (disposed on exit)

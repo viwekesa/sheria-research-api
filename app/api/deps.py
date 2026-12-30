@@ -91,7 +91,11 @@ def get_session(services: ServicesDep) -> Iterator[Session]:
 SessionDep = Annotated[Session, Depends(get_session)]
 
 
-def get_provisioned_principal(principal: AdvocatePrincipal, session: SessionDep) -> Principal:
+AdminPrincipal = Annotated[Principal, Depends(require_role(Role.ADMIN))]
+CompliancePrincipal = Annotated[Principal, Depends(require_role(Role.COMPLIANCE))]
+
+
+def _provision(principal: Principal, session: Session) -> Principal:
     """Provision the firm and user on first sight; refuse a user id bound to another firm."""
     ok = ensure_principal(
         session,
@@ -108,7 +112,16 @@ def get_provisioned_principal(principal: AdvocatePrincipal, session: SessionDep)
     return principal
 
 
+def get_provisioned_principal(principal: AdvocatePrincipal, session: SessionDep) -> Principal:
+    return _provision(principal, session)
+
+
+def get_provisioned_admin(principal: AdminPrincipal, session: SessionDep) -> Principal:
+    return _provision(principal, session)
+
+
 ProvisionedPrincipal = Annotated[Principal, Depends(get_provisioned_principal)]
+ProvisionedAdmin = Annotated[Principal, Depends(get_provisioned_admin)]
 
 
 def get_run_service(

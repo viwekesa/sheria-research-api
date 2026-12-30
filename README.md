@@ -2,7 +2,7 @@
 
 FastAPI backend for a Kenyan case-law research assistant used by advocates at law firms. It wraps a research engine as a resumable, multi-tenant HTTP service, so an AI agent can search a firm's corpus of judgments and draft a research note while the **advocate stays in control through three human checkpoints**.
 
-> **Status:** proof of concept, in development. **Built so far:** the research engine in `engine/` as a resumable state machine (slice 1), the FastAPI skeleton (slice 2), **Checkpoints 1, 2 and 3 over HTTP** (slices 3 and 4), then live **SSE run events** and **case search and viewer** over a per-firm corpus (slice 5): Postgres schema and migrations, an append-only audit trail, run creation with redaction and the outbound check, authority sign-off (single and batch) with expiry to deny, the final note with its citation audit, idempotency keys, and in-process advancing of runs with a background sweeper. **Not built yet:** the admin ingest and audit endpoints (so a firm's corpus can only be filled from code or tests for now, and is empty until then), and `.docx` export. Sections below marked *(target)* describe the intended setup. See `docs/API_CONTRACT.md` for the current draft of the API.
+> **Status:** proof of concept, in development. **Built so far:** the research engine in `engine/` as a resumable state machine (slice 1), the FastAPI skeleton (slice 2), **Checkpoints 1, 2 and 3 over HTTP** (slices 3 and 4), then live **SSE run events** and **case search and viewer** over a per-firm corpus (slice 5), and **admin corpus ingest, the compliance audit trail and a tenancy test for every route** (slice 6): Postgres schema and migrations, an append-only audit trail, run creation with redaction and the outbound check, authority sign-off (single and batch) with expiry to deny, the final note with its citation audit, idempotency keys, and in-process advancing of runs with a background sweeper. **Not built yet:** `.docx` export, and a few items that need decisions before a pilot (hosting and region, S3-compatible judgment storage, a worker instead of in-process advancing, search beyond keywords). Sections below marked *(target)* describe the intended setup. See `docs/API_CONTRACT.md` for the current draft of the API.
 >
 > **Research aid, not legal advice.** Every authority must be verified against the official report, and subsequent history (appeals, overruling, statutory amendment) must be checked by the advocate.
 
@@ -62,7 +62,7 @@ sheria-research-api/
 │       └── agent.py        # console driver used by the CLI
 ├── app/
 │   ├── main.py
-│   ├── api/                # routers: health, me, runs (cases, admin, audit to come)
+│   ├── api/                # routers: health, me, runs, events, cases, admin, audit
 │   ├── core/               # config, auth, logging, errors, request-log middleware
 │   ├── db/                 # SQLAlchemy models, tenant-scoped repos, Alembic migrations
 │   ├── schemas/            # Pydantic models (generate the OpenAPI contract)
@@ -161,6 +161,7 @@ All configuration is through environment variables. No secrets are committed.
 | `OUTBOUND_TTL_MINUTES` | How long an unconfirmed question waits before the run expires (default 1440) |
 | `SWEEP_INTERVAL_SECONDS` | How often the expiry/recovery sweeper runs (default 30; 0 turns it off) |
 | `APPROVAL_TTL_MINUTES` | How long a pending authority approval waits before it expires to deny (default 1440) |
+| `MAX_UPLOAD_FILES`, `MAX_UPLOAD_BYTES` | Limits for `POST /admin/corpus`: files per request (default 50) and bytes per file (default 5,000,000) |
 | `JUDGMENT_STORE_DIR` | Where judgment text is kept (default `./var/judgments`, one folder per firm). Swap for an S3-compatible store once hosting is chosen |
 | `SSE_POLL_INTERVAL_SECONDS`, `SSE_MAX_STREAM_SECONDS` | How often a stream checks for new events (default 1) and how long it stays open before the client reconnects (default 900) |
 | `OIDC_JWKS_URL` | Optional; defaults to `{OIDC_ISSUER}/.well-known/jwks.json` |
@@ -177,7 +178,7 @@ uv run python -m app.export_openapi > openapi.json # contract for the web repo (
 
 ## API overview
 
-**Built:** `GET /health`, `GET /me`, `POST /runs`, `POST /runs/{id}/outbound`, `GET /runs/{id}`, `GET /runs`, `POST /runs/{id}/cancel`, `POST /runs/{id}/authorities/{approval_id}`, `POST /runs/{id}/authorities/batch`, `GET /runs/{id}/note` (JSON), `GET /runs/{id}/events` (SSE), `GET /cases`, `GET /cases/{citation}`, `GET /cases/{citation}/context`. **Target:** everything else in the table. Runs are private to the advocate who created them (another user in the same firm gets 404).
+**Built:** `GET /health`, `GET /me`, `POST /runs`, `POST /runs/{id}/outbound`, `GET /runs/{id}`, `GET /runs`, `POST /runs/{id}/cancel`, `POST /runs/{id}/authorities/{approval_id}`, `POST /runs/{id}/authorities/batch`, `GET /runs/{id}/note` (JSON), `GET /runs/{id}/events` (SSE), `GET /cases`, `GET /cases/{citation}`, `GET /cases/{citation}/context`, `POST /admin/corpus`, `GET /admin/corpus/stats`, `GET /audit`. Every endpoint in the table is built. Runs are private to the advocate who created them (another user in the same firm gets 404).
 
 Base path `/api/v1`. Bearer JWT. Roles: `advocate`, `admin`, `compliance`. The firm is taken from the token, never from the request body.
 
@@ -231,7 +232,7 @@ Tests run offline using a scripted fake model client. **Today** they cover the e
 2. FastAPI skeleton, auth, problem+json errors, OpenAPI export
 3. Checkpoint 1 endpoints, then authority approvals and the final note
 4. ~~SSE events, case search and viewer~~ (done)
-5. Admin ingest, audit endpoints, tenancy test suite
+5. ~~Admin ingest, audit endpoints, tenancy test suite~~ (done)
 6. Better retrieval (Postgres full-text or pgvector), `eKLR` citation support, Word export
 7. Deployment, retention policy and monitoring
 

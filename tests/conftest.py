@@ -220,6 +220,7 @@ def make_env(db: Engine) -> Iterator[Callable[..., RunEnv]]:
         model: Any = None,
         with_model: bool = True,
         source_for: Callable[[UUID], CaseSource] | None = None,
+        judgment_store: Any = None,
         **settings_over: Any,
     ) -> RunEnv:
         fake = model or FakeClient(turns or [])
@@ -239,6 +240,7 @@ def make_env(db: Engine) -> Iterator[Callable[..., RunEnv]]:
             model_client=fake if with_model else None,
             source_for=source_for or source,
             clock=clock,
+            judgment_store=judgment_store,
         )
         client = stack.enter_context(TestClient(app, raise_server_exceptions=False))
         return RunEnv(client, fake, clock, sessions, app, source, db)

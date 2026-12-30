@@ -4,9 +4,6 @@ the authenticated principal.
 
 Search text is typed by an advocate and may be sensitive: it is never logged."""
 
-import base64
-import binascii
-
 from kenya_case_research.courts import authority_for
 from kenya_case_research.logs import get_logger
 from kenya_case_research.quotes import locate_quote
@@ -14,6 +11,7 @@ from kenya_case_research.sources import Case
 from sqlalchemy.orm import Session
 
 from app.core.auth import Principal
+from app.core.cursors import decode_cursor, encode_cursor, invalid_cursor
 from app.core.errors import ProblemError
 from app.db.cases import CaseRepo
 from app.db.models import CaseRecord
@@ -22,25 +20,6 @@ from app.services.views import SourceFactory
 
 log = get_logger(__name__)
 MAX_OFFSET = 1000
-
-
-def _invalid_cursor() -> ProblemError:
-    return ProblemError("request.invalid_cursor", "Invalid cursor", 422)
-
-
-def _encode(kind: str, value: str) -> str:
-    return base64.urlsafe_b64encode(f"{kind}:{value}".encode()).decode()
-
-
-def _decode(cursor: str, kind: str) -> str:
-    try:
-        raw = base64.urlsafe_b64decode(cursor.encode()).decode()
-    except (binascii.Error, UnicodeDecodeError) as e:
-        raise _invalid_cursor() from e
-    prefix, _, value = raw.partition(":")
-    if prefix != kind:  # a search cursor cannot be replayed against a browse list, or back
-        raise _invalid_cursor()
-    return value
 
 
 class CaseService:
@@ -124,16 +103,16 @@ class CaseService:
         ]
         more = len(hits) > offset + limit
         return CasePage(
-            items=items, next_cursor=_encode("s", str(offset + limit)) if more else None
+            items=items, next_cursor=encode_cursor("s", str(offset + limit)) if more else None
         )
 
     @staticmethod
     def _offset(cursor: str | None) -> int:
         if not cursor:
             return 0
-        value = _decode(cursor, "s")
+        value = decode_cursor(cursor, "s")
         if not value.isdigit() or int(value) > MAX_OFFSET:
-            raise _invalid_cursor()
+            raise invalid_cursor()
         return int(value)
 
     def _browse(
@@ -146,15 +125,19 @@ class CaseService:
     ) -> CasePage:
         after: tuple[int, str] | None = None
         if cursor:
-            year, _, key = _decode(cursor, "b").partition("|")
+            year, _, key = decode_cursor(cursor, "b").partition("|")
             if not year.isdigit() or not key:
-                raise _invalid_cursor()
+                raise invalid_cursor()
             after = (int(year), key)
         rows = CaseRepo(self._s, self._firm).browse(
             court_code=court, year_from=year_from, year_to=year_to, limit=limit + 1, after=after
         )
         page = rows[:limit]
-        nxt = _encode("b", f"{page[-1].year}|{page[-1].case_key}") if len(rows) > limit else None
+        nxt = (
+            encode_cursor("b", f"{page[-1].year}|{page[-1].case_key}")
+            if len(rows) > limit
+            else None
+        )
         return CasePage(items=[_summary(r) for r in page], next_cursor=nxt)
 
 

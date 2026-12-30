@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     sweep_interval_seconds: int = 30  # expire overdue approvals, resume stranded runs (0 = off)
 
     judgment_store_dir: str = "./var/judgments"  # local-disk JudgmentStore (dev / single host)
+    max_upload_files: int = 50  # per POST /admin/corpus
+    max_upload_bytes: int = 5_000_000  # per judgment file
     sse_poll_interval_seconds: float = 1.0  # how often a stream checks for new run events
     sse_max_stream_seconds: int = (
         900  # a stream ends after this; clients reconnect with Last-Event-ID

@@ -117,9 +117,13 @@ Roles: `advocate` and `admin` (not `compliance`). Only the firm in the token is 
 
 | Endpoint | Role | Purpose |
 |---|---|---|
-| `POST /admin/corpus` | admin | Multipart upload of `.txt` judgments; returns per-file result (`ingested`, `skipped_no_citation`, `duplicate`) |
-| `GET /admin/corpus/stats` | admin | Counts by court and year, skipped files |
-| `GET /audit?run_id=&actor=&event=&from=&to=` | compliance | Paginated audit events `{ id, ts, actor, run_id, event, detail }` |
+| `POST /admin/corpus` | admin | Multipart upload (field `files`, repeatable) of `.txt` judgments; returns `{ results: [{ filename, status, citation, reason, warnings }], counts }` |
+| `GET /admin/corpus/stats` | admin | `{ total, by_court: [{ court_code, court, count }], by_year: [{ year, count }], recent_skipped: [{ filename, reason, at }] }` |
+| `GET /audit?run_id=&actor=&event=&from=&to=&limit=&cursor=` | compliance | `{ items: [{ id, ts, actor, run_id, event, detail }], next_cursor }`, newest first |
+
+**Corpus upload.** Every file gets its own result, so one bad file never blocks the rest. `status` is `ingested`, `skipped_no_citation` (no neutral citation such as `[2021] KECA 100 (KLR)` anywhere in the text), `duplicate` (the firm already holds that citation; the original is kept, never replaced) or `rejected` with a `reason`: `not_txt`, `too_large` (over `MAX_UPLOAD_BYTES`, default 5,000,000), `not_utf8`, `not_text` (binary) or `storage_error`. `warnings` may contain `unrecognised_court_code`: the judgment loads, but its weight reads "check manually". More than `MAX_UPLOAD_FILES` files (default 50) is `422 upload.too_many_files`, and an upload with no files is `422`. Filenames are reduced to their last path segment. Duplicates are per firm: another firm holding the same citation is never revealed. The server never fetches a judgment from anywhere; this endpoint is the only way one enters. Cap the request body size at the reverse proxy as well. Each ingested or skipped file is audited (`case_ingested`, `case_skipped`) with the admin who did it.
+
+**Audit.** Roles: `compliance` only (an `admin` gets 403). Always the token's firm. `actor` is a user id or `system` (background work); `event` is an event name such as `authority_approved`; `from` and `to` are ISO-8601 (a timestamp with no zone is read as UTC). `id` is a sequential integer, not a UUID, and `limit` is 1-200 (default 50). The detail holds redacted text, citations and advocates' notes, never the raw question. The trail is read-only through the API.
 
 ### Meta
 

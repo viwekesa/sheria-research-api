@@ -17,14 +17,14 @@ from tests.helpers import CITE_A, CITE_B
 
 def test_store_round_trips_text(tmp_path: Path) -> None:
     store = LocalJudgmentStore(tmp_path)
-    uri = store.put(FIRM_A, "[2021] KECA 100", "judgment text \u2019 with unicode")
+    uri = store.put(FIRM_A, "judgment text \u2019 with unicode")
     assert store.get(FIRM_A, uri) == "judgment text \u2019 with unicode"
     assert uri.startswith(f"local:{FIRM_A}/")
 
 
 def test_store_rejects_other_firms_and_hostile_uris(tmp_path: Path) -> None:
     store = LocalJudgmentStore(tmp_path)
-    uri = store.put(FIRM_A, "[2021] KECA 100", "text")
+    uri = store.put(FIRM_A, "text")
     with pytest.raises(StoreError):
         store.get(FIRM_B, uri)  # a uri of firm A's is refused for firm B
     name = uri.split("/")[-1]
@@ -40,12 +40,16 @@ def test_store_rejects_other_firms_and_hostile_uris(tmp_path: Path) -> None:
             store.get(FIRM_A, bad)
 
 
-def test_store_filenames_never_come_from_the_case_key(tmp_path: Path) -> None:
+def test_store_filenames_are_content_hashes(tmp_path: Path) -> None:
     store = LocalJudgmentStore(tmp_path)
-    uri = store.put(FIRM_A, "../../escape", "text")
+    uri = store.put(FIRM_A, "../../escape")
+    assert store.put(FIRM_A, "../../escape") == uri  # idempotent: same text, same file
+    assert store.put(FIRM_A, "other text") != uri  # a different text never replaces it
+    assert store.get(FIRM_A, uri) == "../../escape"
+    assert len(list((tmp_path / str(FIRM_A)).glob("*.txt"))) == 2
     files = [p for p in tmp_path.rglob("*") if p.is_file()]
-    assert len(files) == 1 and files[0].parent == tmp_path / str(FIRM_A)
-    assert files[0].name == uri.split("/")[-1]
+    assert all(p.parent == tmp_path / str(FIRM_A) for p in files)
+    assert uri.split("/")[-1] in {p.name for p in files}
     assert not list(tmp_path.glob("*.tmp")) and not list((tmp_path / str(FIRM_A)).glob("*.tmp"))
 
 

@@ -36,8 +36,9 @@ class StoreError(Exception):
 class JudgmentStore(Protocol):
     """Where judgment text lives. Local disk for dev; an S3-compatible store later."""
 
-    def put(self, firm_id: uuid.UUID, case_key: str, text: str) -> str:
-        """Store the text and return its `storage_uri`."""
+    def put(self, firm_id: uuid.UUID, text: str) -> str:
+        """Store the text and return its `storage_uri`. Content-addressed: the same text always
+        gives the same uri and a different text can never replace it."""
         ...
 
     def get(self, firm_id: uuid.UUID, storage_uri: str) -> str:
@@ -46,14 +47,15 @@ class JudgmentStore(Protocol):
 
 
 class LocalJudgmentStore:
-    """Files under `<root>/<firm_id>/<hash of case key>.txt`. The name is a hash, so a case
-    key can never influence the path."""
+    """Files under `<root>/<firm_id>/<hash of the text>.txt`. The name is a hash, so nothing a
+    caller supplies can influence the path, and repeated or concurrent writes of one judgment
+    are harmless."""
 
     def __init__(self, root: Path) -> None:
         self._root = Path(root)
 
-    def put(self, firm_id: uuid.UUID, case_key: str, text: str) -> str:
-        name = hashlib.sha256(case_key.encode()).hexdigest()[:32]
+    def put(self, firm_id: uuid.UUID, text: str) -> str:
+        name = hashlib.sha256(text.encode()).hexdigest()[:32]
         folder = self._root / str(firm_id)
         folder.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
@@ -172,7 +174,7 @@ def store_case(
     repo = CaseRepo(session, firm_id)
     if repo.exists(case.key):
         return False
-    uri = store.put(firm_id, case.key, case.text)
+    uri = store.put(firm_id, case.text)
     now: datetime = clock.now()
     repo.add(
         CaseRecord(

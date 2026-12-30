@@ -31,6 +31,24 @@ class CaseRepo:
         count, top = self._s.execute(q).one()
         return int(count), int(top)
 
+    def count_by_court(self) -> list[tuple[str, int]]:
+        q = (
+            select(CaseRecord.court_code, func.count(CaseRecord.id))
+            .where(CaseRecord.firm_id == self._firm)
+            .group_by(CaseRecord.court_code)
+            .order_by(CaseRecord.court_code)
+        )
+        return [(code, int(n)) for code, n in self._s.execute(q).all()]
+
+    def count_by_year(self) -> list[tuple[int, int]]:
+        q = (
+            select(CaseRecord.year, func.count(CaseRecord.id))
+            .where(CaseRecord.firm_id == self._firm)
+            .group_by(CaseRecord.year)
+            .order_by(CaseRecord.year.desc())
+        )
+        return [(year, int(n)) for year, n in self._s.execute(q).all()]
+
     def all(self) -> list[CaseRecord]:
         q = select(CaseRecord).where(CaseRecord.firm_id == self._firm).order_by(CaseRecord.id)
         return list(self._s.execute(q).scalars())

@@ -110,6 +110,24 @@ class InMemoryCorpus:
         return self.by_key.get(key) if key else None
 
 
+def parse_judgment(text: str, fallback_title: str = "Untitled judgment") -> Case | None:
+    """Read a judgment's neutral citation, court, year and title. None if it has no neutral
+    citation (the first 3,000 characters are tried first, then the whole text)."""
+    m = CITATION_RE.search(text[:3000]) or CITATION_RE.search(text)
+    if not m:
+        return None
+    key = f"[{m.group(1)}] {m.group(2)} {m.group(3)}"
+    title = next((ln.strip() for ln in text.splitlines() if ln.strip()), fallback_title)
+    return Case(
+        key=key,
+        citation=f"{key} (KLR)",
+        title=title[:200],
+        court_code=m.group(2),
+        year=int(m.group(1)),
+        text=text,
+    )
+
+
 class LocalCorpus(InMemoryCorpus):
     """Judgments stored as .txt files in a folder the firm controls.
 
@@ -120,25 +138,15 @@ class LocalCorpus(InMemoryCorpus):
     def __init__(self, folder: Path, verbose: bool = True):
         loaded: dict[str, Case] = {}
         for path in sorted(Path(folder).glob("*.txt")):
-            text = path.read_text(errors="ignore")
-            m = CITATION_RE.search(text[:3000]) or CITATION_RE.search(text)
-            if not m:
+            case = parse_judgment(path.read_text(errors="ignore"), path.stem)
+            if case is None:
                 if verbose:
                     print(
                         f"[corpus] skipped (no neutral citation found): {path.name}",
                         file=sys.stderr,
                     )
                 continue
-            key = f"[{m.group(1)}] {m.group(2)} {m.group(3)}"
-            title = next((ln.strip() for ln in text.splitlines() if ln.strip()), path.stem)
-            loaded[key] = Case(
-                key=key,
-                citation=f"{key} (KLR)",
-                title=title[:200],
-                court_code=m.group(2),
-                year=int(m.group(1)),
-                text=text,
-            )
+            loaded[case.key] = case
         super().__init__(loaded.values())
         if verbose:
             print(f"[corpus] loaded {len(self.by_key)} judgments from {folder}", file=sys.stderr)
