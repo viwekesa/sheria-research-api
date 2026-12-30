@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -17,7 +18,7 @@ from kenya_case_research.machine import RunConfig
 from kenya_case_research.ports import Clock, ModelClient, SystemClock
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api import health, me, runs
+from app.api import cases, events, health, me, runs
 from app.core.auth import TokenVerifier, build_authenticator
 from app.core.config import Settings
 from app.core.errors import PROBLEM_JSON, register_error_handlers
@@ -27,7 +28,8 @@ from app.db.session import make_engine, make_session_factory
 from app.schemas.common import ProblemDetails
 from app.services.advancer import RunAdvancer
 from app.services.container import Services
-from app.services.corpus import EmptyCorpus
+from app.services.corpus import CorpusCatalog, EmptyCorpus, LocalJudgmentStore
+from app.services.events import RunEventReader, StreamConfig
 from app.services.runs import ServiceConfig
 from app.services.sweeper import Sweeper
 from app.services.views import SourceFactory
@@ -88,11 +90,15 @@ def build_services(
     clock: Clock | None,
 ) -> Services:
     clock = clock or SystemClock()
-    source_for = source_for or _default_source
     engine = None
     if session_factory is None and settings.database_url:
         engine = make_engine(settings.database_url)
         session_factory = make_session_factory(engine)
+    if source_for is None:
+        source_for = _default_source
+        if session_factory is not None:
+            store = LocalJudgmentStore(Path(settings.judgment_store_dir))
+            source_for = CorpusCatalog(session_factory, store).source_for
     model = model_client or _build_model(settings)
     advancer = None
     sweeper = None
@@ -100,7 +106,7 @@ def build_services(
         cfg = RunConfig(approval_ttl=timedelta(minutes=settings.approval_ttl_minutes))
         advancer = RunAdvancer(session_factory, model, source_for, clock, cfg)
     if session_factory is not None:
-        sweeper = Sweeper(session_factory, clock, advancer)
+        sweeper = Sweeper(session_factory, clock, advancer, source_for)
     return Services(
         sessions=session_factory,
         clock=clock,
@@ -112,6 +118,11 @@ def build_services(
             outbound_ttl=timedelta(minutes=settings.outbound_ttl_minutes),
             model_available=advancer is not None,
         ),
+        stream_cfg=StreamConfig(
+            poll_seconds=settings.sse_poll_interval_seconds,
+            max_seconds=settings.sse_max_stream_seconds,
+        ),
+        events=RunEventReader(session_factory) if session_factory is not None else None,
         engine=engine,
     )
 
@@ -184,7 +195,7 @@ def create_app(
             expose_headers=["X-Request-ID", "Idempotent-Replay"],
         )
     app.add_middleware(RequestLogMiddleware)  # outermost app middleware
-    for router in (health.router, me.router, runs.router):
+    for router in (health.router, me.router, runs.router, events.router, cases.router):
         app.include_router(router, prefix=settings.api_prefix)
     app.openapi = lambda: _problem_openapi(app)  # type: ignore[method-assign]
     log.debug("app_created", routes=len(app.routes))

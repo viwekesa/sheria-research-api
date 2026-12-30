@@ -95,3 +95,41 @@ def audit(env: RunEnv, run_id: str) -> list[tuple[str, str | None]]:
 
 def events(env: RunEnv, run_id: str) -> list[str]:
     return [e for e, _ in audit(env, run_id)]
+
+
+def parse_sse(body: str) -> list[dict[str, Any]]:
+    """Parse a text/event-stream body into {id, event, data} (comments and retry skipped)."""
+    import json
+
+    out: list[dict[str, Any]] = []
+    for block in body.split("\n\n"):
+        fields = dict(
+            line.split(": ", 1) for line in block.splitlines() if ": " in line and line[0] != ":"
+        )
+        if "event" in fields:
+            out.append(
+                {
+                    "id": int(fields["id"]),
+                    "event": fields["event"],
+                    "data": json.loads(fields["data"]),
+                }
+            )
+    return out
+
+
+def sse(env: RunEnv, run_id: str, last_id: int | None = None, **who: Any) -> list[dict[str, Any]]:
+    headers = auth(**who)
+    if last_id is not None:
+        headers["Last-Event-ID"] = str(last_id)
+    r = env.client.get(f"{RUNS}/{run_id}/events", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("text/event-stream")
+    return parse_sse(r.text)
+
+
+def names(stream: list[dict[str, Any]]) -> list[str]:
+    """Compact view of a stream: event name, plus the status for run.status."""
+    return [
+        f"status:{e['data']['status']}" if e["event"] == "run.status" else e["event"]
+        for e in stream
+    ]

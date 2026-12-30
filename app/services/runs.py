@@ -24,6 +24,7 @@ from app.db.runs import RunRepo
 from app.schemas.runs import CreateRunIn, OutboundIn, ResearchNote, RunOut, RunPage
 from app.services import idempotency
 from app.services.audit import AuditWriter, BufferedAuditSink
+from app.services.events import RunEventWriter, record_state_events
 from app.services.runstate import expire_overdue_approvals
 from app.services.views import SourceFactory, run_view
 
@@ -92,6 +93,7 @@ class RunService:
         )
         self._repo = RunRepo(session, principal.firm_id, principal.user_id)
         self._audit = AuditWriter(session, clock, principal.firm_id)
+        self._events = RunEventWriter(session, clock, principal.firm_id, source_for)
 
     # --- Checkpoint 1 -------------------------------------------------------------------
 
@@ -113,6 +115,8 @@ class RunService:
             updated_at=now,
         )
         self._repo.add(run)
+        self._s.flush()  # the run row must exist before its events reference it
+        self._events.status(run.id, RunStatus.AWAITING_OUTBOUND_APPROVAL)
         self._audit.record(
             "run_created",
             {"question_chars": len(redacted), "redactions": _counts(found)},
@@ -201,7 +205,7 @@ class RunService:
                 if self._overdue(locked):
                     self._expire(locked)
                 else:
-                    expire_overdue_approvals(locked, self._audit, self._clock)
+                    expire_overdue_approvals(locked, self._audit, self._events, self._clock)
                 self._s.commit()
                 run = locked
         return run_view(run, self._source_for)
@@ -262,9 +266,10 @@ class RunService:
                 machine.cancel(state, audit=sink, clock=self._clock)
             except InvalidTransition as e:
                 raise _invalid_state(run) from e
+            record_state_events(self._events, run, state)  # resolved approvals + cancelled
             run.state = state.to_json()
             sink.flush(self._audit, run.id)
-        self._transition(run, RunStatus.CANCELLED, expires_at=None)
+        self._transition(run, RunStatus.CANCELLED, expires_at=None, emit=run.state is None)
         self._audit.record("run_cancelled", run_id=run.id, actor_id=self._p.user_id)
         out = run_view(run, self._source_for)
         if idempotency_key:
@@ -316,11 +321,13 @@ class RunService:
         log.warning("run_expired", run_id=str(run.id), step="outbound")
 
     def _transition(
-        self, run: RunRecord, status: RunStatus, *, expires_at: datetime | None
+        self, run: RunRecord, status: RunStatus, *, expires_at: datetime | None, emit: bool = True
     ) -> None:
         run.status = status.value
         run.expires_at = expires_at
         self._touch(run)
+        if emit:
+            self._events.status(run.id, status)
 
     def _touch(self, run: RunRecord) -> None:
         run.version += 1

@@ -2,6 +2,7 @@
 
 import re
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -50,37 +51,12 @@ STOP = {
 }
 
 
-class LocalCorpus:
-    """Judgments stored as .txt files in a folder the firm controls.
+class InMemoryCorpus:
+    """Keyword search over cases held in memory. The one search implementation: the folder
+    corpus and the service's per-firm database corpus both build on it."""
 
-    Do not populate this by scraping Kenya Law: its site prohibits automated
-    scraping, bulk extraction and AI training without an NCLR licence.
-    """
-
-    def __init__(self, folder: Path, verbose: bool = True):
-        self.by_key: dict[str, Case] = {}
-        for path in sorted(Path(folder).glob("*.txt")):
-            text = path.read_text(errors="ignore")
-            m = CITATION_RE.search(text[:3000]) or CITATION_RE.search(text)
-            if not m:
-                if verbose:
-                    print(
-                        f"[corpus] skipped (no neutral citation found): {path.name}",
-                        file=sys.stderr,
-                    )
-                continue
-            key = f"[{m.group(1)}] {m.group(2)} {m.group(3)}"
-            title = next((ln.strip() for ln in text.splitlines() if ln.strip()), path.stem)
-            self.by_key[key] = Case(
-                key=key,
-                citation=f"{key} (KLR)",
-                title=title[:200],
-                court_code=m.group(2),
-                year=int(m.group(1)),
-                text=text,
-            )
-        if verbose:
-            print(f"[corpus] loaded {len(self.by_key)} judgments from {folder}", file=sys.stderr)
+    def __init__(self, cases: Iterable[Case] = ()) -> None:
+        self.by_key: dict[str, Case] = {c.key: c for c in cases}
 
     def search(
         self,
@@ -132,3 +108,37 @@ class LocalCorpus:
     def get(self, citation: str) -> Case | None:
         key = cite_key(citation)
         return self.by_key.get(key) if key else None
+
+
+class LocalCorpus(InMemoryCorpus):
+    """Judgments stored as .txt files in a folder the firm controls.
+
+    Do not populate this by scraping Kenya Law: its site prohibits automated
+    scraping, bulk extraction and AI training without an NCLR licence.
+    """
+
+    def __init__(self, folder: Path, verbose: bool = True):
+        loaded: dict[str, Case] = {}
+        for path in sorted(Path(folder).glob("*.txt")):
+            text = path.read_text(errors="ignore")
+            m = CITATION_RE.search(text[:3000]) or CITATION_RE.search(text)
+            if not m:
+                if verbose:
+                    print(
+                        f"[corpus] skipped (no neutral citation found): {path.name}",
+                        file=sys.stderr,
+                    )
+                continue
+            key = f"[{m.group(1)}] {m.group(2)} {m.group(3)}"
+            title = next((ln.strip() for ln in text.splitlines() if ln.strip()), path.stem)
+            loaded[key] = Case(
+                key=key,
+                citation=f"{key} (KLR)",
+                title=title[:200],
+                court_code=m.group(2),
+                year=int(m.group(1)),
+                text=text,
+            )
+        super().__init__(loaded.values())
+        if verbose:
+            print(f"[corpus] loaded {len(self.by_key)} judgments from {folder}", file=sys.stderr)

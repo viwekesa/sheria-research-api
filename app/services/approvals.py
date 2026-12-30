@@ -28,6 +28,7 @@ from app.schemas.approvals import BatchItemIn
 from app.schemas.runs import RunOut
 from app.services import idempotency
 from app.services.audit import AuditWriter, BufferedAuditSink
+from app.services.events import RunEventWriter
 from app.services.runstate import expire_overdue_approvals, save_run_state
 from app.services.views import SourceFactory, run_view
 
@@ -52,6 +53,7 @@ class ApprovalService:
         self._s, self._p, self._clock, self._source_for = session, principal, clock, source_for
         self._repo = RunRepo(session, principal.firm_id, principal.user_id)
         self._audit = AuditWriter(session, clock, principal.firm_id)
+        self._events = RunEventWriter(session, clock, principal.firm_id, source_for)
 
     def decide(
         self,
@@ -75,7 +77,7 @@ class ApprovalService:
                 return DecisionResult(RunOut.model_validate(stored.body), True, False)
 
         # Expiry first: an overdue approval is already denied, whatever the advocate clicks.
-        if expire_overdue_approvals(run, self._audit, self._clock):
+        if expire_overdue_approvals(run, self._audit, self._events, self._clock):
             self._s.commit()
         if run.status != RunStatus.AWAITING_AUTHORITY_APPROVAL.value or run.state is None:
             self._raise_for_unmatched(run, items)
@@ -97,7 +99,7 @@ class ApprovalService:
             machine.resolve_approvals(state, decisions, audit=sink, clock=self._clock)
         except InvalidTransition as e:  # pre-validated above; this is the safety net
             raise _err("run.invalid_state", "Run is not awaiting these approvals", 409) from e
-        save_run_state(run, state, sink, self._audit, self._clock)
+        save_run_state(run, state, sink, self._audit, self._events, self._clock)
 
         out = run_view(run, self._source_for)
         if idempotency_key:

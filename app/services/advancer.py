@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.runs import StaleRunState, SystemRunStore
 from app.services.audit import AuditWriter, BufferedAuditSink
+from app.services.events import RunEventWriter
 from app.services.notes import build_note
 from app.services.runstate import expires_at_for
 from app.services.views import SourceFactory
@@ -124,5 +125,11 @@ class RunAdvancer:
                 ),
             )
             sink.flush(AuditWriter(s, self._clock, firm_id), run_id)
+            RunEventWriter(s, self._clock, firm_id, self._source_for).state_saved(
+                run_id,
+                previous_status=RunStatus.RUNNING,  # the advancer only drives running runs
+                previous_decided=set(state.decisions),  # humans decide, never the advancer
+                state=state,
+            )
             s.commit()
         return version

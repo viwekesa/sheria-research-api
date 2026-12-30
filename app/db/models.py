@@ -112,3 +112,42 @@ class AuditEventRow(Base):
     actor_type: Mapped[str] = mapped_column(String(10))  # user | system
     event: Mapped[str] = mapped_column(String(60))
     detail: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+
+
+class RunEventRow(Base):
+    """Replay source for the SSE stream. `id` is the SSE event id (`Last-Event-ID`).
+
+    Written in the same transaction as the state change it describes. Payloads carry ids,
+    statuses, citations and verified quotes, never the question text. Separate from the audit
+    trail because progress messages are not state changes."""
+
+    __tablename__ = "run_events"
+    __table_args__ = (Index("ix_run_events_run", "run_id", "id"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    firm_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("firms.id"))
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id"))
+    event: Mapped[str] = mapped_column(String(40))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CaseRecord(Base):
+    """Metadata for a judgment the firm holds. The text lives behind a `JudgmentStore`."""
+
+    __tablename__ = "cases"
+    __table_args__ = (
+        UniqueConstraint("firm_id", "case_key", name="uq_cases_firm_key"),
+        Index("ix_cases_firm_year", "firm_id", "year", "case_key"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    firm_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("firms.id"))
+    case_key: Mapped[str] = mapped_column(String(60))  # canonical, e.g. "[2021] KECA 100"
+    citation: Mapped[str] = mapped_column(String(80))
+    title: Mapped[str] = mapped_column(String(200))
+    court_code: Mapped[str] = mapped_column(String(10))
+    year: Mapped[int] = mapped_column(Integer)
+    storage_uri: Mapped[str] = mapped_column(String(300))
+    text_sha256: Mapped[str] = mapped_column(String(64))
+    char_count: Mapped[int] = mapped_column(Integer)
+    ingested_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

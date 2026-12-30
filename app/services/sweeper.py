@@ -14,7 +14,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.db.runs import SystemRunStore
 from app.services.advancer import RunAdvancer
 from app.services.audit import AuditWriter
+from app.services.events import RunEventWriter
 from app.services.runstate import expire_overdue_approvals
+from app.services.views import SourceFactory
 
 log = get_logger(__name__)
 
@@ -32,8 +34,10 @@ class Sweeper:
         sessions: "sessionmaker[Session]",
         clock: Clock,
         advancer: RunAdvancer | None,
+        source_for: SourceFactory,
     ) -> None:
         self._sessions, self._clock, self._advancer = sessions, clock, advancer
+        self._source_for = source_for
 
     def run_once(self) -> SweepResult:
         now = self._clock.now()
@@ -71,6 +75,9 @@ class Sweeper:
             AuditWriter(s, self._clock, run.firm_id).record(
                 "run_expired", {"step": "outbound"}, run_id=run.id
             )
+            RunEventWriter(s, self._clock, run.firm_id, self._source_for).status(
+                run.id, RunStatus.EXPIRED
+            )
             s.commit()
             log.warning("run_expired", run_id=str(run.id), step="outbound")
             return 1
@@ -81,7 +88,10 @@ class Sweeper:
             if run is None:
                 return 0
             expired = expire_overdue_approvals(
-                run, AuditWriter(s, self._clock, run.firm_id), self._clock
+                run,
+                AuditWriter(s, self._clock, run.firm_id),
+                RunEventWriter(s, self._clock, run.firm_id, self._source_for),
+                self._clock,
             )
             s.commit()
             return int(expired)

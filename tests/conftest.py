@@ -168,7 +168,10 @@ def db(db_engine: Engine) -> Iterator[Engine]:
     with db_engine.begin() as c:
         c.execute(text("SET LOCAL session_replication_role = replica"))  # skip audit triggers
         c.execute(
-            text("TRUNCATE audit_events, idempotency_keys, runs, users, firms RESTART IDENTITY")
+            text(
+                "TRUNCATE audit_events, run_events, cases, idempotency_keys, runs, users, firms "
+                "RESTART IDENTITY"
+            )
         )
 
 
@@ -212,17 +215,29 @@ def make_env(db: Engine) -> Iterator[Callable[..., RunEnv]]:
     stack = ExitStack()
 
     def make(
-        turns: list[Any] | None = None, *, model: Any = None, with_model: bool = True
+        turns: list[Any] | None = None,
+        *,
+        model: Any = None,
+        with_model: bool = True,
+        source_for: Callable[[UUID], CaseSource] | None = None,
+        **settings_over: Any,
     ) -> RunEnv:
         fake = model or FakeClient(turns or [])
         clock, source = FakeClock(), RecordingSource()
         sessions = make_session_factory(db)
-        settings = Settings(app_env=AppEnv.DEV, log_level="DEBUG", sweep_interval_seconds=0)
+        settings = Settings(
+            app_env=AppEnv.DEV,
+            log_level="DEBUG",
+            sweep_interval_seconds=0,
+            sse_poll_interval_seconds=0.02,
+            sse_max_stream_seconds=1,
+            **settings_over,
+        )
         app = create_app(
             settings,
             session_factory=sessions,
             model_client=fake if with_model else None,
-            source_for=source,
+            source_for=source_for or source,
             clock=clock,
         )
         client = stack.enter_context(TestClient(app, raise_server_exceptions=False))

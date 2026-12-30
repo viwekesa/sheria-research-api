@@ -5,7 +5,7 @@ from uuid import UUID
 
 from kenya_case_research.courts import authority_for
 from kenya_case_research.sources import CaseSource
-from kenya_case_research.state import RunState, RunStatus
+from kenya_case_research.state import ApprovalRequest, RunState, RunStatus
 
 from app.db.models import RunRecord
 from app.schemas.runs import ApprovalOut, CaseRef, RedactionOut, ResearchNote, RunOut
@@ -34,25 +34,22 @@ def _pending(run: RunRecord, source_for: SourceFactory) -> list[ApprovalOut]:
         return []
     state = RunState.from_json(run.state)
     source = source_for(run.firm_id)
-    out = []
-    for p in state.pending:
-        if p.id in state.decisions:
-            continue
-        case = source.get(p.citation)
-        court_name, weight = authority_for(p.case_key.split()[1])
-        out.append(
-            ApprovalOut(
-                id=UUID(p.id),
-                case=CaseRef(
-                    citation=p.citation,
-                    title=case.title if case else p.citation,
-                    court=court_name,
-                    weight=weight,
-                ),
-                proposition=p.proposition,
-                quoted_passage=p.quoted_passage,
-                relevance=p.relevance,
-                expires_at=p.expires_at,
-            )
-        )
-    return out
+    return [approval_out(p, source) for p in state.pending if p.id not in state.decisions]
+
+
+def approval_out(p: ApprovalRequest, source: CaseSource) -> ApprovalOut:
+    case = source.get(p.citation)
+    court_name, weight = authority_for(p.case_key.split()[1])
+    return ApprovalOut(
+        id=UUID(p.id),
+        case=CaseRef(
+            citation=p.citation,
+            title=case.title if case else p.citation,
+            court=court_name,
+            weight=weight,
+        ),
+        proposition=p.proposition,
+        quoted_passage=p.quoted_passage,
+        relevance=p.relevance,
+        expires_at=p.expires_at,
+    )

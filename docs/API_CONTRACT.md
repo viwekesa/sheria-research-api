@@ -14,7 +14,7 @@ Source of truth moves to the backend's exported `openapi.json` once it exists. U
 - `Run.note` is `null` until the run completes, then holds the final note (identical to `GET /runs/{id}/note`). `Run.pending_approvals` lists the undecided approvals while the run is `awaiting_authority_approval`. `Run.expires_at` is the outbound deadline while awaiting outbound approval and the earliest pending approval deadline while awaiting authority approvals.
 - Authority sign-off: `POST /runs/{id}/authorities/{approval_id}` takes `{decision: approve|deny, note?}`; `POST /runs/{id}/authorities/batch` takes `{decisions: [{approval_id, decision, note?}]}` (1-50, no repeats; all-or-nothing). The run resumes only when every approval of the model's turn is decided; all tool results then go back to the model in one message, in the order requested. Unanswered approvals expire to **deny** at `expires_at` (the run continues and the model is told not to rely on the authority). Errors: `approval.not_found` (404), `approval.already_decided` (409), `approval.expired` (409, the expiry is kept), `run.invalid_state` (409), `run.not_completed` (409, note requested too early). Notes are kept in the audit trail and never logged.
 - `GET /runs/{id}/note?format=json` returns `{markdown, authorities[], citation_audit[], disclaimer}`. `citation_audit` rows are `VERIFIED` (opened and approved), `PARTIAL` (opened, not approved) or `UNVERIFIED` (never opened, a possible hallucination). `format=docx` is not built yet (422).
-- `POST /runs/{id}/outbound` with `send` returns immediately with `status: running`; the run advances in the background and the client polls `GET /runs/{id}` (SSE arrives later).
+- `POST /runs/{id}/outbound` with `send` returns immediately with `status: running`; the run advances in the background and the client polls `GET /runs/{id}` or follows `GET /runs/{id}/events`.
 - `GET /health` and `GET /me` live under the base path (`/api/v1/health`, `/api/v1/me`).
 - State-changing POSTs that approve or deny accept an `Idempotency-Key` header; repeats return the original result.
 - The raw question text is never stored or logged by the server (see Checkpoint 1).
@@ -86,7 +86,13 @@ interface CaseSummary {
 
 ### SSE events (`GET /runs/{id}/events`)
 
-`event:` name with a JSON `data:` payload. The client must tolerate reconnects (send `Last-Event-ID`).
+`event:` name with a JSON `data:` payload. The `id:` of each event is its resume point: reconnect with the `Last-Event-ID` header and only later events are sent (nothing is repeated or missed). Rules:
+
+- Auth is the normal bearer header, so use a fetch-based SSE client (the browser `EventSource` cannot set headers). Only the advocate who created the run may follow it; anyone else gets `404 run.not_found`. A malformed `Last-Event-ID` is `422 request.invalid_cursor`.
+- Connecting replays everything from the start (or after `Last-Event-ID`), then follows live. The stream closes after the run's last event (`run.completed`, `run.failed`, or a `run.status` of `cancelled` or `expired`) and also after a server time limit (`SSE_MAX_STREAM_SECONDS`, default 900) while a run is still waiting. A stream that ends without a final event means reconnect.
+- The server sends `retry: 3000` and a `: keepalive` comment while idle.
+- Events carry ids, statuses, citations and the already-verified quotes. They never carry the question text, and search progress is generic ("Searching the corpus") because the model's query is derived from the question.
+- Events are stored (`run_events`) in the same transaction as the change they describe. A run created before the events table existed has none.
 
 | Event | Payload |
 |---|---|
@@ -98,6 +104,8 @@ interface CaseSummary {
 | `run.failed` | `{ "reason": string }` |
 
 ### Cases (no AI)
+
+Roles: `advocate` and `admin` (not `compliance`). Only the firm in the token is searched, the same per-firm corpus the model reads. `GET /cases` with a non-empty `query` is keyword search, best match first (`snippet` and `relevance_score` set); without `query` it lists newest year first. `limit` is 1-50 (default 20). `court` is case-insensitive. A cursor from a search cannot be used on a list and vice versa (`422 request.invalid_cursor`). A citation that is unknown, or belongs to another firm, is `404 case.not_found`. `GET /cases/{citation}/context` matches the quote ignoring case, spacing and curly quotes, returns the passage in the judgment's own wording, and gives `404 quote.not_found` (never echoing the quote) if it is absent; `quote` must be 20-2000 characters. Search text is never logged.
 
 | Endpoint | Response |
 |---|---|

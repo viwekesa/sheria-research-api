@@ -11,15 +11,18 @@ def cite_key(text: str) -> str | None:
     return f"[{m.group(1)}] {m.group(2)} {m.group(3)}" if m else None
 
 
+CHAR_MAP = {
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2013": "-",
+    "\u2014": "-",
+}
+
+
 def norm_text(s: str) -> str:
     """Normalise quotes, dashes, whitespace and case for verbatim comparison."""
-    for a, b in {
-        "\u2018": "'",
-        "\u2019": "'",
-        "\u201c": '"',
-        "\u201d": '"',
-        "\u2013": "-",
-        "\u2014": "-",
-    }.items():
+    for a, b in CHAR_MAP.items():
         s = s.replace(a, b)
     return re.sub(r"\s+", " ", s).strip().lower()

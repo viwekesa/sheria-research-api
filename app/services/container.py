@@ -7,6 +7,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.services.advancer import RunAdvancer
+from app.services.events import RunEventReader, StreamConfig
 from app.services.runs import ServiceConfig
 from app.services.sweeper import Sweeper
 from app.services.views import SourceFactory
@@ -21,4 +22,6 @@ class Services:
     advancer: RunAdvancer | None
     sweeper: Sweeper | None
     service_cfg: ServiceConfig
+    stream_cfg: StreamConfig
+    events: RunEventReader | None = None
     engine: Engine | None = None  # set when this process created the engine (disposed on exit)

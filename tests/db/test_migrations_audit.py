@@ -74,3 +74,23 @@ def test_application_role_can_only_insert_and_select(db: Engine, audit_row: int)
             c.execute(text(f"REVOKE ALL ON SEQUENCE audit_events_id_seq FROM {role}"))
             c.execute(text(f"REVOKE ALL ON SCHEMA public FROM {role}"))
             c.execute(text(f"DROP ROLE {role}"))
+
+
+def test_events_and_cases_migration_round_trips(db: Engine) -> None:
+    """0005 can be undone and redone without touching the earlier tables."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect
+
+    from tests.conftest import ROOT, TEST_DB_URL
+
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT / "app" / "db" / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", TEST_DB_URL)
+    command.downgrade(cfg, "0004")
+    try:
+        tables = set(inspect(db).get_table_names())
+        assert not {"run_events", "cases"} & tables and {"runs", "audit_events"} <= tables
+    finally:
+        command.upgrade(cfg, "head")
+    assert {"run_events", "cases"} <= set(inspect(db).get_table_names())
