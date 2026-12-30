@@ -1,0 +1,18 @@
+# Local Postgres for development and tests. Synthetic data only.
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: sheria-research-db
+    environment:
+      POSTGRES_USER: sheria
+      POSTGRES_PASSWORD: sheria
+      POSTGRES_DB: sheria_test
+    ports:
+      - "127.0.0.1:54329:5432"
+    tmpfs:
+      - /var/lib/postgresql/data   # throwaway: data is lost when the container stops
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sheria -d sheria_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 20

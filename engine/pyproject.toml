@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kenya-case-research"
+version = "0.1.0"
+description = "Kenyan case-law research assistant for advocates, with human-in-the-loop checkpoints."
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic",
+    "structlog>=26.1.0",
+]
+
+
+[project.scripts]
+kenya-research = "kenya_case_research.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
